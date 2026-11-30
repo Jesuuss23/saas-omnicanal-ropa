@@ -54,7 +54,7 @@ public class AppearanceService {
             try {
                 stored = storage.upload(tenant, MediaStorage.Folder.LOGO, logo.content(), logo.mediaType(), null);
             } catch (MediaStorage.StorageException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo guardar el logo. Inténtalo otra vez.");
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo guardar el logo. " + e.getMessage(), e);
             }
             storage.deleteOnRollback(stored);
         }

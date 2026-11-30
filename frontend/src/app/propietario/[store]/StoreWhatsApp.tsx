@@ -13,7 +13,12 @@ const labels:Record<string,string> = {
   UNLINKED:"Sin vincular", PAIRING:"Esperando vinculación",
 };
 
-function problem(status:number) {
+/** Mensaje del backend (incluye la causa real de un 502) o uno genérico por código. */
+async function problem(res:Response) {
+  if (res.status===502) {
+    try { const body = await res.json(); if (typeof body?.message==="string" && body.message) return body.message as string; } catch {}
+  }
+  const status = res.status;
   if (status===503) return "Falta configurar Evolution API en el servidor.";
   if (status===409) return "La tienda ya tiene otra instancia asignada. Revisa la configuración.";
   if (status===403 || status===401) return "Vuelve a iniciar sesión como propietario.";
@@ -38,7 +43,7 @@ export default function StoreWhatsApp({store,send}:Props) {
     async function check() {
       try {
         const res = await apiFetch(ownerApi.url(path),{signal:controller.signal});
-        if (!res.ok) throw new Error(problem(res.status));
+        if (!res.ok) throw new Error(await problem(res));
         const result:Connection = await res.json();
         if (controller.signal.aborted || id!==generation.current) return;
         setChannel(previous=>({...result,qr:result.state==="CONNECTED" || result.state==="UNLINKED" ? null : previous?.qr ?? null}));
@@ -57,7 +62,7 @@ export default function StoreWhatsApp({store,send}:Props) {
     setChecking(true);setError("");
     try {
       const res=await send(path+"/refresh",undefined,"POST");
-      if (!res.ok) throw new Error(problem(res.status));
+      if (!res.ok) throw new Error(await problem(res));
       const result:Connection=await res.json();
       if (id!==generation.current) return;
       setChannel(previous=>({...result,qr:result.state==="CONNECTED" || result.state==="UNLINKED" ? null : previous?.qr ?? null}));
@@ -73,7 +78,7 @@ export default function StoreWhatsApp({store,send}:Props) {
     setBusy(true);setError("");
     try {
       const res=await send(path+"/connect","{}");
-      if (!res.ok) throw new Error(problem(res.status));
+      if (!res.ok) throw new Error(await problem(res));
       const result:Connection=await res.json();
       if (id===generation.current) setChannel(result);
     } catch (err) {

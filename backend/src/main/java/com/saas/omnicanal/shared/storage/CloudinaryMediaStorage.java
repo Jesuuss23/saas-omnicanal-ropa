@@ -71,6 +71,7 @@ public class CloudinaryMediaStorage implements MediaStorage {
             return new StoredFile(url, (String) r.get("public_id"), String.valueOf(r.get("resource_type")),
                     bytes instanceof Number n ? n.intValue() : content.length);
         } catch (IOException | RuntimeException e) {
+            log.warn("Cloudinary: no se pudo subir un archivo de {} ({}, {} bytes): {}", store, folder.path, content.length, e.toString(), e);
             throw new StorageException("No se pudo subir el archivo a Cloudinary: " + e.getMessage(), e);
         }
     }

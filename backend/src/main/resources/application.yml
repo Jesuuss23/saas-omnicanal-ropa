@@ -23,6 +23,13 @@ spring:
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      # Neon (y su pooler) cierran conexiones inactivas o con varios minutos de vida. Renovarlas antes evita el aviso
+      # "Failed to validate connection ... has been closed" y los errores al tomar una conexión ya cortada.
+      max-lifetime: ${DB_POOL_MAX_LIFETIME_MS:240000}
+      idle-timeout: ${DB_POOL_IDLE_TIMEOUT_MS:120000}
+      keepalive-time: ${DB_POOL_KEEPALIVE_MS:0}
+      validation-timeout: 3000
   jpa:
     open-in-view: false
     hibernate:

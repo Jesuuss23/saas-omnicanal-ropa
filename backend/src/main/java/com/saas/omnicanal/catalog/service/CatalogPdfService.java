@@ -87,7 +87,7 @@ public class CatalogPdfService {
             try {
                 stored = storage.upload(tenant, MediaStorage.Folder.CATALOGS, pdf.content(), "application/pdf", "catalogo.pdf");
             } catch (MediaStorage.StorageException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo guardar el PDF. Inténtalo otra vez.");
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo guardar el PDF. " + e.getMessage(), e);
             }
             storage.deleteOnRollback(stored);
         }
