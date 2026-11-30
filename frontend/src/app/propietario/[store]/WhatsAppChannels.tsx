@@ -14,6 +14,7 @@ export default function WhatsAppChannels({store,send}:{store:string;send:Send}) 
   const [active,setActive] = useState<Provider|null>(null);
   const [notice,setNotice] = useState("");
   const [busy,setBusy] = useState(false);
+  const [version,setVersion] = useState(0);
   useEffect(()=>{
     const controller = new AbortController();
     apiFetch(ownerApi.url(path),{signal:controller.signal}).then(async res=>{
@@ -22,7 +23,7 @@ export default function WhatsAppChannels({store,send}:{store:string;send:Send}) 
       if (!controller.signal.aborted) setActive(data.activeProvider);
     }).catch(()=>{if (!controller.signal.aborted) setNotice("No se pudo consultar el canal activo.");});
     return ()=>controller.abort();
-  },[path]);
+  },[path,version]);
 
   async function choose(provider:Provider) {
     if (busy || provider===active) return;
@@ -49,6 +50,6 @@ export default function WhatsAppChannels({store,send}:{store:string;send:Send}) 
     </fieldset>
     {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
     <StoreWhatsApp store={store} send={send}/>
-    <CloudApiWhatsApp store={store} send={send}/>
+    <CloudApiWhatsApp store={store} send={send} onVerified={()=>setVersion(v=>v+1)}/>
   </section>;
 }

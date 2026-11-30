@@ -12,11 +12,13 @@ import org.springframework.stereotype.Repository;
 public class CloudApiCredentialRepository {
     private static final String COLUMNS = """
             tenant_id,phone_number_id,waba_id,access_token_ciphertext,app_secret_ciphertext,display_phone_number,
-            verified_name,quality_rating,status,last_error,verified_at,revision""";
+            verified_name,quality_rating,status,last_error,verified_at,revision,webhook_subscribed_at,webhook_subscribe_error,
+            webhook_last_received_at,webhook_last_error,webhook_last_error_at""";
     private static final RowMapper<CloudApiCredentialRecord> ROW = (rs, n) -> new CloudApiCredentialRecord(
             rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getBytes(4), rs.getBytes(5),
             rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10),
-            rs.getObject(11, OffsetDateTime.class), rs.getLong(12));
+            rs.getObject(11, OffsetDateTime.class), rs.getLong(12), rs.getObject(13, OffsetDateTime.class), rs.getString(14),
+            rs.getObject(15, OffsetDateTime.class), rs.getString(16), rs.getObject(17, OffsetDateTime.class));
 
     private final JdbcTemplate db;
 
@@ -53,6 +55,7 @@ public class CloudApiCredentialRepository {
                 UPDATE whatsapp_cloud_credential SET phone_number_id=?, waba_id=?, access_token_ciphertext=?,
                        app_secret_ciphertext=?, status='PENDING', last_error=NULL, verified_at=NULL,
                        display_phone_number=NULL, verified_name=NULL, quality_rating=NULL,
+                       webhook_subscribed_at=NULL, webhook_subscribe_error=NULL,
                        revision=revision+1, updated_at=now()
                  WHERE tenant_id=? AND revision=?
                 """, phoneNumberId, wabaId, token, appSecret, tenant, revision) == 1;
@@ -71,6 +74,29 @@ public class CloudApiCredentialRepository {
                 UPDATE whatsapp_cloud_credential SET status='INVALID', last_error=left(?,500), updated_at=now()
                  WHERE tenant_id=? AND revision=?
                 """, error, tenant, revision);
+    }
+
+    /** Resultado de suscribir la app a la WABA (POST /{waba}/subscribed_apps). */
+    public void markSubscribed(UUID tenant, long revision, String error) {
+        db.update("""
+                UPDATE whatsapp_cloud_credential
+                   SET webhook_subscribed_at=CASE WHEN CAST(? AS text) IS NULL THEN now() ELSE webhook_subscribed_at END,
+                       webhook_subscribe_error=left(CAST(? AS text),500), updated_at=now()
+                 WHERE tenant_id=? AND revision=?
+                """, error, error, tenant, revision);
+    }
+
+    /** Llegó un webhook válido de Meta para esta tienda. No toca updated_at ni revision. */
+    public void markWebhookReceived(UUID tenant) {
+        db.update("UPDATE whatsapp_cloud_credential SET webhook_last_received_at=now() WHERE tenant_id=?", tenant);
+    }
+
+    /** Último webhook rechazado o descartado, con el motivo legible para el dueño. */
+    public void markWebhookError(UUID tenant, String error) {
+        db.update("""
+                UPDATE whatsapp_cloud_credential SET webhook_last_error=left(?,500), webhook_last_error_at=now()
+                 WHERE tenant_id=?
+                """, error, tenant);
     }
 
     public void delete(UUID tenant) {
