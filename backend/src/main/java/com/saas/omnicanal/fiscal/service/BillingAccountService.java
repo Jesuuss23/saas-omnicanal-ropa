@@ -34,7 +34,7 @@ public class BillingAccountService {
 
     public record Account(boolean available, boolean linked, String provider, String apiUrl, String tokenHint,
                           String environment, String invoiceSeries, String receiptSeries, String status,
-                          String lastError, OffsetDateTime verifiedAt) {}
+                          String lastError, OffsetDateTime verifiedAt, boolean autoEmit) {}
     public record Input(String apiUrl, String token, String environment, String invoiceSeries, String receiptSeries) {
         @Override public String toString() { return "Input[redacted]"; }
     }
@@ -42,22 +42,22 @@ public class BillingAccountService {
     public record Active(InvoiceProvider.Credentials credentials, String environment, String invoiceSeries, String receiptSeries) {}
 
     private record Row(String apiUrl, byte[] token, String environment, String invoiceSeries, String receiptSeries,
-                       String status, String lastError, OffsetDateTime verifiedAt) {}
+                       String status, String lastError, OffsetDateTime verifiedAt, boolean autoEmit) {}
 
     static String context(UUID store) { return "nubefact/token/" + store; }
 
     private Optional<Row> row(UUID store) {
         return db.query("""
-                SELECT api_url, api_token_ciphertext, environment, invoice_series, receipt_series, status, last_error, verified_at
+                SELECT api_url, api_token_ciphertext, environment, invoice_series, receipt_series, status, last_error, verified_at, auto_emit
                   FROM store_billing_account WHERE tenant_id=?
                 """, (rs, n) -> new Row(rs.getString(1), rs.getBytes(2), rs.getString(3), rs.getString(4), rs.getString(5),
-                rs.getString(6), rs.getString(7), rs.getObject(8, OffsetDateTime.class)), store).stream().findFirst();
+                rs.getString(6), rs.getString(7), rs.getObject(8, OffsetDateTime.class), rs.getBoolean(9)), store).stream().findFirst();
     }
 
     public Account account(UUID store) {
         return row(store).map(r -> new Account(cipher.configured(), true, "NUBEFACT", r.apiUrl(), hint(store, r.token()),
-                        r.environment(), r.invoiceSeries(), r.receiptSeries(), r.status(), r.lastError(), r.verifiedAt()))
-                .orElse(new Account(cipher.configured(), false, "NUBEFACT", null, null, "BETA", null, null, "NOT_LINKED", null, null));
+                        r.environment(), r.invoiceSeries(), r.receiptSeries(), r.status(), r.lastError(), r.verifiedAt(), r.autoEmit()))
+                .orElse(new Account(cipher.configured(), false, "NUBEFACT", null, null, "BETA", null, null, "NOT_LINKED", null, null, false));
     }
 
     private String hint(UUID store, byte[] token) {
@@ -115,6 +115,13 @@ public class BillingAccountService {
             markError(store, ex.getMessage());
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());
         }
+        return account(store);
+    }
+
+    /** Interruptor de emisión automática al concretar una venta (tienda física y virtual). */
+    public Account setAutoEmit(UUID store, boolean enabled) {
+        int changed = db.update("UPDATE store_billing_account SET auto_emit=?, updated_at=now() WHERE tenant_id=?", enabled, store);
+        if (changed == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Conecta tu cuenta de Nubefact antes de activar la emisión automática.");
         return account(store);
     }
 

@@ -13,7 +13,7 @@ import {Field} from "@/components/ui/label";
 import {Skeleton} from "@/components/ui/skeleton";
 import {cn, money} from "@/lib/utils";
 import {useApiData} from "@/lib/useApiData";
-import FiscalRequests from "./FiscalRequests";
+import Link from "next/link";
 import {photoUrl} from "./ProductPhotos";
 import QrCamera from "./QrCamera";
 
@@ -71,6 +71,7 @@ export default function PointOfSale({store,send}:{store:string;send:Send}) {
   const [buyerType,setBuyerType] = useState("");
   const [buyerNumber,setBuyerNumber] = useState("");
   const [buyerName,setBuyerName] = useState("");
+  const [buyerAddress,setBuyerAddress] = useState("");
   const [method,setMethod] = useState("CASH");
   const [amount,setAmount] = useState("");
   const [reference,setReference] = useState("");
@@ -165,7 +166,7 @@ export default function PointOfSale({store,send}:{store:string;send:Send}) {
       if (!body) {
         if (!cart.lines.length) return;
         body = JSON.stringify({id:crypto.randomUUID(),method,reference:method==="CASH"?null:reference.trim(),
-          fiscal:{kind,documentType:documentType || null,documentNumber:documentType ? buyerNumber.trim() : null,customerName:documentType ? buyerName.trim() : null},
+          fiscal:{kind,documentType:documentType || null,documentNumber:documentType ? buyerNumber.trim() : null,customerName:documentType ? buyerName.trim() : null,address:kind==="FACTURA" && buyerAddress.trim() ? buyerAddress.trim() : null},
           cashReceived:method==="CASH"?amount:null, lines:cart.lines.map(({id,quantity,price})=>({id,quantity,price}))});
         sessionStorage.setItem(storageKey,body);
       }
@@ -182,7 +183,7 @@ export default function PointOfSale({store,send}:{store:string;send:Send}) {
       if (!res.ok) throw new Error();
       const receipt = await res.json();
       sessionStorage.removeItem(storageKey);
-      setKind("BOLETA"); setBuyerType(""); setBuyerNumber(""); setBuyerName("");
+      setKind("BOLETA"); setBuyerType(""); setBuyerNumber(""); setBuyerName(""); setBuyerAddress("");
       setUnconfirmed(false); setAmount(""); setReference(""); setPicked(null); setDraft("");
       setSalesRevision(value=>value+1);
       dispatch({type:"paid", message:`Venta registrada por ${money.format(receipt.total)}.${method==="CASH" ? " Vuelto: "+money.format(receipt.change)+"." : ""}${receipt.fiscalStatus === "PENDING" ? " Comprobante pendiente de emisión." : ""}`});
@@ -284,6 +285,8 @@ export default function PointOfSale({store,send}:{store:string;send:Send}) {
                       maxLength={documentType==="RUC"?11:documentType==="DNI"?8:20} onChange={e=>setBuyerNumber(e.target.value)}/></Field>
                   <Field label={documentType==="RUC"?"Razón social":"Nombre completo"} htmlFor="pos-docname">
                     <Input id="pos-docname" required maxLength={200} value={buyerName} onChange={e=>setBuyerName(e.target.value)}/></Field>
+                  {kind==="FACTURA" && <Field label="Dirección fiscal (opcional)" htmlFor="pos-docaddress">
+                    <Input id="pos-docaddress" maxLength={250} value={buyerAddress} onChange={e=>setBuyerAddress(e.target.value)}/></Field>}
                 </div>}
                 <Segmented label="Medio de pago" value={method} onChange={setMethod} options={METHODS}/>
                 {method==="CASH" ? <Field label="Efectivo recibido (S/)" htmlFor="pos-cash">
@@ -302,7 +305,7 @@ export default function PointOfSale({store,send}:{store:string;send:Send}) {
         </CardContent>
       </Card>
     </div>
-    <FiscalRequests store={store} send={send} salesRevision={salesRevision}/>
+    <p className="text-sm text-muted-foreground">Las boletas y facturas de estas ventas se emiten y consultan en <Link className="text-primary underline" href={"/propietario/"+store+"/comprobantes"}>Comprobantes</Link>.</p>
     {cart.lines.length>0 && <div className="sticky bottom-0 z-10 -mx-4 flex items-center justify-between gap-3 border-t bg-card/95 px-4 py-3 backdrop-blur lg:hidden">
       <span className="text-sm"><span className="text-muted-foreground">{units} {units===1 ? "prenda" : "prendas"} · </span><strong className="text-base tabular-nums">{money.format(cents/100)}</strong></span>
       <Button size="sm" onClick={()=>document.getElementById("pos-cart")?.scrollIntoView({behavior:"smooth"})}><ShoppingBag/>Cobrar</Button>

@@ -4,7 +4,7 @@ import Link from "next/link";
 import {useState} from "react";
 import {usePathname} from "next/navigation";
 import {EmptyState} from "@/components/ui/empty-state";
-import {Ban, CreditCard, ExternalLink, Globe, Home, Landmark, LogOut, MessageCircle, Package, Palette, Receipt, ShieldCheck,
+import {Ban, CreditCard, FileText, ExternalLink, Globe, Home, Landmark, LogOut, MessageCircle, Package, Palette, Receipt, ShieldCheck,
   Bot, Megaphone, ShoppingBag, Sparkles, Store as StoreIcon, UserCog, Users} from "lucide-react";
 import {ConsoleShell, type NavSection} from "@/components/console/ConsoleShell";
 import {Button} from "@/components/ui/button";
@@ -20,6 +20,7 @@ export function StoreShell({onLogout, children}: {onLogout: () => Promise<void>;
     {title: "Vender", items: [
       {href: base + "/pedidos", label: "Pedidos web", icon: ShoppingBag},
       {href: base + "/pos", label: "Punto de venta", icon: Receipt},
+      {href: base + "/comprobantes", label: "Comprobantes", icon: FileText},
       {href: base + "/catalogo", label: "Catálogo", icon: Package},
       {href: base + "/clientes", label: "Clientes", icon: Users},
       {href: base + "/whatsapp", label: "WhatsApp", icon: MessageCircle},
@@ -41,7 +42,7 @@ export function StoreShell({onLogout, children}: {onLogout: () => Promise<void>;
   // Si un miembro abre por enlace una sección que su rol no tiene, se explica en vez de mostrar errores 403.
   const pathname = usePathname();
   const section = pathname.slice(base.length).split("/")[1];
-  const allowed = !section || ["comprobantes"].includes(section)
+  const allowed = !section
     || sections.some(s => s.items.some(i => i.href === base + "/" + section));
   return <ConsoleShell sections={sections} homeHref={base}
     banner={profile.suspendedReason && <div role="alert" className="flex items-start gap-3 bg-destructive px-4 py-3 text-sm text-destructive-foreground sm:px-6 lg:px-8">

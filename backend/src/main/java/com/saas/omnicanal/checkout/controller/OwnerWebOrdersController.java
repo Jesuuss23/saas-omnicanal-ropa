@@ -34,7 +34,9 @@ class OwnerWebOrdersController {
     }
 
     enum Status { PENDING_PAYMENT, PAID, CANCELLED, EXPIRED }
-    record Summary(UUID id, String name, String phone, BigDecimal total, String status, Instant createdAt, String method, String address, String pickupHours, boolean freeDelivery, BigDecimal fee, BigDecimal latitude, BigDecimal longitude) {}
+    record Summary(UUID id, String name, String phone, BigDecimal total, String status, Instant createdAt, String method, String address, String pickupHours, boolean freeDelivery, BigDecimal fee, BigDecimal latitude, BigDecimal longitude, Receipt receipt, String fiscalKind) {}
+    /** Comprobante del pedido (tienda virtual) en la bandeja unificada; null si aún no tiene. */
+    record Receipt(UUID id, String kind, String status, String series, Integer number, String lastError) {}
     record Page(List<Summary> orders, boolean more) {}
 
     private static void requireOwner(UUID store, Principal principal) {
@@ -48,11 +50,16 @@ class OwnerWebOrdersController {
         requireOwner(store, principal);
         if (page < 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var rows = db.query("""
-                SELECT id, guest_name, guest_phone, merchandise_total, status, created_at, delivery_method, fulfillment_address, pickup_hours, free_delivery, delivery_fee,destination_lat,destination_lon
-                FROM web_checkout_order WHERE tenant_id=? AND status=coalesce(?,status)
-                ORDER BY created_at DESC,id DESC LIMIT 21 OFFSET ?
+                SELECT o.id, o.guest_name, o.guest_phone, o.merchandise_total, o.status, o.created_at, o.delivery_method, o.fulfillment_address, o.pickup_hours, o.free_delivery, o.delivery_fee,o.destination_lat,o.destination_lon,
+                       d.id, d.kind, d.status, d.series, d.number, d.last_error, o.fiscal_kind
+                FROM web_checkout_order o
+                LEFT JOIN fiscal_document d ON (d.tenant_id,d.web_order_id)=(o.tenant_id,o.id)
+                WHERE o.tenant_id=? AND o.status=coalesce(?,o.status)
+                ORDER BY o.created_at DESC,o.id DESC LIMIT 21 OFFSET ?
                 """, (rs,n)->new Summary(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),
-                rs.getBigDecimal(4),rs.getString(5),rs.getTimestamp(6).toInstant(),rs.getString(7),rs.getString(8),rs.getString(9),rs.getBoolean(10),rs.getBigDecimal(11),rs.getBigDecimal(12),rs.getBigDecimal(13)),
+                rs.getBigDecimal(4),rs.getString(5),rs.getTimestamp(6).toInstant(),rs.getString(7),rs.getString(8),rs.getString(9),rs.getBoolean(10),rs.getBigDecimal(11),rs.getBigDecimal(12),rs.getBigDecimal(13),
+                rs.getObject(14,UUID.class)==null ? null : new Receipt(rs.getObject(14,UUID.class),rs.getString(15),rs.getString(16),rs.getString(17),rs.getObject(18,Integer.class),rs.getString(19)),
+                rs.getString(20)),
                 store,status==null ? null : status.name(),20L*page);
         return new Page(rows.stream().limit(20).toList(),rows.size()>20);
     }

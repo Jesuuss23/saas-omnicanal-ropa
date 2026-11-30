@@ -74,22 +74,23 @@ class FiscalProductionTests {
         String ruc = "10" + String.format("%09d", Math.abs(store.getLeastSignificantBits() % 1_000_000_000L));
         db.update("INSERT INTO tenant(id,name) VALUES (?, 'Revisión')", store);
         db.update("INSERT INTO pos_sale(tenant_id,id,method,total,request_signature) VALUES (?,?,'CASH',10,'x')", store, sale);
-        db.update("INSERT INTO pos_fiscal_request(tenant_id,sale_id,kind,status) VALUES (?,?,'BOLETA','BETA_REVIEW')", store, sale);
         db.update("INSERT INTO beta_document_counter(issuer_ruc,series,last_number) VALUES (?, 'BT01', 1)", ruc);
-        db.update("INSERT INTO beta_pos_document_number(tenant_id,sale_id,issuer_ruc,series,number,submitted_at) VALUES (?,?,?,'BT01',1,now() - interval '10 minutes')",
-                store, sale, ruc);
+        UUID doc = db.queryForObject("""
+                INSERT INTO fiscal_document(tenant_id,channel,pos_sale_id,kind,issue_date,total,status,issuer_ruc,series,number,numbered_at,submitted_at)
+                VALUES (?,'POS',?,'BOLETA',current_date,10,'SUBMITTED',?,'BT01',1,now(),now() - interval '10 minutes') RETURNING id
+                """, UUID.class, store, sale, ruc);
 
         reconciler.runOnce();
-        assertEquals(1, attempts(store, sale));
-        assertEquals("BETA_REVIEW", db.queryForObject("SELECT status FROM pos_fiscal_request WHERE tenant_id=? AND sale_id=?", String.class, store, sale));
-        assertTrue(db.queryForObject("SELECT next_reconcile_at > now() + interval '1 minute' FROM pos_fiscal_request WHERE tenant_id=? AND sale_id=?",
-                Boolean.class, store, sale));
+        assertEquals(1, attempts(store, doc));
+        assertEquals("SUBMITTED", db.queryForObject("SELECT status FROM fiscal_document WHERE tenant_id=? AND id=?", String.class, store, doc));
+        assertTrue(db.queryForObject("SELECT next_reconcile_at > now() + interval '1 minute' FROM fiscal_document WHERE tenant_id=? AND id=?",
+                Boolean.class, store, doc));
         reconciler.runOnce();
-        assertEquals(1, attempts(store, sale), "espera antes de volver a consultar");
+        assertEquals(1, attempts(store, doc), "espera antes de volver a consultar");
     }
 
-    private int attempts(UUID store, UUID sale) {
-        return db.queryForObject("SELECT reconcile_attempts FROM pos_fiscal_request WHERE tenant_id=? AND sale_id=?", Integer.class, store, sale);
+    private int attempts(UUID store, UUID doc) {
+        return db.queryForObject("SELECT reconcile_attempts FROM fiscal_document WHERE tenant_id=? AND id=?", Integer.class, store, doc);
     }
 
     private byte[] certificate() throws Exception {

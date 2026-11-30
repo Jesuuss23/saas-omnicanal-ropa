@@ -1,5 +1,6 @@
 package com.saas.omnicanal.payments.service;
 
+import com.saas.omnicanal.fiscal.service.FiscalDocumentService;
 import com.saas.omnicanal.payments.model.OrderPaymentStatus;
 import com.saas.omnicanal.payments.repository.OrderPaymentRepository;
 import com.saas.omnicanal.shared.webhook.PaymentWebhookEventRepository;
@@ -27,9 +28,12 @@ public class CulqiStoreWebhookService {
     private final CulqiAccountService accounts;
     private final StoreCulqiClient culqi;
     private final ObjectMapper json;
+    private final FiscalDocumentService fiscalDocuments;
 
     public CulqiStoreWebhookService(PaymentWebhookEventRepository events, OrderPaymentRepository payments,
-                                    CulqiAccountService accounts, StoreCulqiClient culqi, ObjectMapper json) {
+                                    CulqiAccountService accounts, StoreCulqiClient culqi, ObjectMapper json,
+                                    FiscalDocumentService fiscalDocuments) {
+        this.fiscalDocuments = fiscalDocuments;
         this.events = events;
         this.payments = payments;
         this.accounts = accounts;
@@ -91,7 +95,9 @@ public class CulqiStoreWebhookService {
         if (status == OrderPaymentStatus.APPROVED) {
             if (!"PEN".equals(currency) || amount.compareTo(payable.amount()) != 0) {
                 payments.flagReview(store, chargeId, "Monto o moneda no coincide con el pedido");
-            } else if (!payments.markPaid(store, order, payable.reservationId()) && !"PAID".equals(payable.status())) {
+            } else if (payments.markPaid(store, order, payable.reservationId())) {
+                fiscalDocuments.requestForPaidWebOrder(store, order);
+            } else if (!"PAID".equals(payable.status())) {
                 payments.flagReview(store, chargeId, "Pago aprobado sobre pedido " + payable.status());
             }
         } else if (status == OrderPaymentStatus.REFUNDED) {

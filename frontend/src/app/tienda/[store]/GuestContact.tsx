@@ -1,5 +1,5 @@
 "use client";
-import {apiFetch} from "@/lib/api";
+import {apiFetch, errorMessage} from "@/lib/api";
 
 import {useEffect,useState,type FormEvent} from "react";
 
@@ -24,6 +24,12 @@ export default function GuestContact({store,reservation,disabled}:{store:string;
   const [pickup,setPickup]=useState<{address:string;hours:string;revision:number}|null>(null);
   const [method,setMethod]=useState("");
   const [address,setAddress]=useState("");
+  // Comprobante: "" boleta sin datos (Cliente varios, solo hasta S/ 700), "BOLETA" con documento, "FACTURA" con RUC.
+  const [receipt,setReceipt]=useState("");
+  const [docType,setDocType]=useState("DNI");
+  const [docNumber,setDocNumber]=useState("");
+  const [buyerName,setBuyerName]=useState("");
+  const [fiscalAddress,setFiscalAddress]=useState("");
   const needsQuote=method==="DELIVERY" && distancePricing && (minimum===null || subtotal<minimum);
   const [retry,setRetry]=useState(0);
   function reload() {setReady(false);setMessage("");setRetry(n=>n+1);}
@@ -100,12 +106,25 @@ export default function GuestContact({store,reservation,disabled}:{store:string;
     finally {setBusy(false);}
   }
 
+  const estimated=subtotal+(fee ?? 0);
+  const needsDocument=estimated>700;
+  const receiptKind=receipt || (needsDocument ? "BOLETA" : "");
+  const invoice=receiptKind==="FACTURA";
+  const fiscalType=invoice ? "RUC" : docType;
+  const fiscalReady=!receiptKind || (docNumber.trim()!=="" && buyerName.trim()!=="" && (!invoice || fiscalAddress.trim()!==""));
+  const fiscal=receiptKind ? {kind:receiptKind,documentType:fiscalType,documentNumber:docNumber.trim(),customerName:buyerName.trim(),
+    address:invoice ? fiscalAddress.trim() : null} : null;
+
   async function confirm() {
     setBusy(true);
     setMessage("");
     try {
       const response=await apiFetch(url,{method:"POST",headers:{"X-Reservation-Key":reservation,"Content-Type":"application/json"},
-        body:JSON.stringify({method,address:method==="DELIVERY"?address.trim():null,pickupRevision:pickup?.revision,freeDeliveryMinimum:minimum,point:needsQuote?{latitude:Number(lat),longitude:Number(lon)}:null,expectedFee:needsQuote?fee:null})});
+        body:JSON.stringify({method,address:method==="DELIVERY"?address.trim():null,pickupRevision:pickup?.revision,freeDeliveryMinimum:minimum,point:needsQuote?{latitude:Number(lat),longitude:Number(lon)}:null,expectedFee:needsQuote?fee:null,fiscal})});
+      if (response.status===400) {
+        setMessage(await errorMessage(response,"Revisa los datos del comprobante."));
+        return;
+      }
       if (response.status===409) {
         reload();
         return;
@@ -157,7 +176,24 @@ export default function GuestContact({store,reservation,disabled}:{store:string;
           <button type="button" className="w-fit underline" disabled={!lat || !lon} onClick={quote}>Cotizar por distancia en línea recta</button>
           {fee!==null && <p>Envío S/ {fee.toFixed(2)} · Total S/ {(subtotal+fee).toFixed(2)}</p>}
         </>}
-        <button type="button" disabled={(needsQuote && fee===null) || !method || (method==="DELIVERY" && !address.trim())} onClick={confirm} className="h-10 w-full rounded-full border border-border px-4 text-sm">Confirmar pedido pendiente de pago</button></>}
+        <label>Comprobante <select value={receiptKind} onChange={e=>{setReceipt(e.target.value);setMessage("");}} className="h-10 rounded-lg border border-input bg-background px-3 text-sm">
+          {!needsDocument && <option value="">Boleta sin datos</option>}
+          <option value="BOLETA">Boleta con mi documento</option>
+          <option value="FACTURA">Factura (RUC)</option>
+        </select></label>
+        {needsDocument && !invoice && <p className="text-xs text-muted-foreground">Las boletas de más de S/ 700 llevan el documento del comprador.</p>}
+        {receiptKind && <>
+          {!invoice && <label>Tipo de documento <select value={docType} onChange={e=>setDocType(e.target.value)} className="h-10 rounded-lg border border-input bg-background px-3 text-sm">
+            <option value="DNI">DNI</option><option value="CE">Carné de extranjería</option><option value="PASSPORT">Pasaporte</option>
+          </select></label>}
+          <label>{invoice?"RUC":"Número de documento"}<input value={docNumber} inputMode={fiscalType==="CE" || fiscalType==="PASSPORT" ? undefined : "numeric"}
+            maxLength={invoice?11:fiscalType==="DNI"?8:20} onChange={e=>setDocNumber(e.target.value)} className="mt-1 block h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"/></label>
+          <label>{invoice?"Razón social":"Nombre completo"}<input value={buyerName} maxLength={200} autoComplete={invoice?"organization":"name"}
+            onChange={e=>setBuyerName(e.target.value)} className="mt-1 block h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"/></label>
+          {invoice && <label>Dirección fiscal<input value={fiscalAddress} maxLength={250}
+            onChange={e=>setFiscalAddress(e.target.value)} className="mt-1 block h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"/></label>}
+        </>}
+        <button type="button" disabled={(needsQuote && fee===null) || !method || (method==="DELIVERY" && !address.trim()) || !fiscalReady} onClick={confirm} className="h-10 w-full rounded-full border border-border px-4 text-sm">Confirmar pedido pendiente de pago</button></>}
     </fieldset>
     <p role="status">{message}</p>
     {!ready && message && <button type="button" onClick={reload} className="w-fit underline">Reintentar consulta</button>}

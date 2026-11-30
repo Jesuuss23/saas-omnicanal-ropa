@@ -16,7 +16,7 @@ import {useApiData} from "@/lib/useApiData";
 
 type Account = {available:boolean; linked:boolean; provider:string; apiUrl:string|null; tokenHint:string|null;
   environment:"BETA"|"PRODUCTION"; invoiceSeries:string|null; receiptSeries:string|null; status:string;
-  lastError:string|null; verifiedAt:string|null};
+  lastError:string|null; verifiedAt:string|null; autoEmit:boolean};
 
 const URL_RE = /^https:\/\/([a-z0-9-]+\.)*nubefact\.com(\/[A-Za-z0-9_.-]+)+\/?$/;
 
@@ -65,12 +65,22 @@ export default function NubefactAccount({store}:{store:string}) {
     } finally { setBusy(false); }
   }
 
+  async function toggleAuto(enabled:boolean) {
+    setBusy(true);
+    try {
+      mutate(await ownerApi.json<Account>(path + "/auto-emit", {enabled}, "PUT"));
+      toast.success(enabled ? "Emisión automática activada" : "Emisión automática desactivada",
+        {description:enabled ? "Cada venta concretada se envía sola a Nubefact." : "Emite desde Comprobantes con los botones de cada venta."});
+    } catch (e) { toast.error(e instanceof ApiError ? e.message : "No se pudo cambiar la emisión automática."); }
+    finally { setBusy(false); }
+  }
+
   async function disconnect() {
-    if (!confirm("¿Desconectar Nubefact? El POS dejará de emitir boletas y facturas.")) return;
+    if (!confirm("¿Desconectar Nubefact? Dejarás de emitir boletas y facturas.")) return;
     setBusy(true);
     try {
       await ownerApi.json(path, undefined, "DELETE");
-      mutate({...data!, linked:false, apiUrl:null, tokenHint:null, status:"NOT_LINKED", lastError:null, verifiedAt:null});
+      mutate({...data!, linked:false, apiUrl:null, tokenHint:null, status:"NOT_LINKED", lastError:null, verifiedAt:null, autoEmit:false});
       toast.success("Nubefact desconectado");
     } catch (e) { toast.error(e instanceof ApiError ? e.message : "No se pudo desconectar."); }
     finally { setBusy(false); }
@@ -104,7 +114,13 @@ export default function NubefactAccount({store}:{store:string}) {
           <Button variant="outline" disabled={busy} onClick={edit}><KeyRound/>Cambiar llaves o series</Button>
           <Button variant="ghost" className="text-destructive" disabled={busy} onClick={() => void disconnect()}><Unplug/>Desconectar</Button>
         </div>
-        {data.status === "ACTIVE" && <p className="flex items-center gap-1.5 text-sm text-success"><Check className="size-4"/>El POS ya puede emitir boletas y facturas.</p>}
+        {data.status === "ACTIVE" && <p className="flex items-center gap-1.5 text-sm text-success"><Check className="size-4"/>Ya puedes emitir boletas y facturas de la tienda física y la virtual.</p>}
+        <label className="flex items-start gap-3 rounded-lg border p-3 text-sm">
+          <input type="checkbox" className="mt-0.5 size-4 accent-[var(--primary)]" checked={data.autoEmit} disabled={busy}
+            onChange={e => void toggleAuto(e.target.checked)}/>
+          <span><span className="font-medium">Emitir automáticamente al concretar la venta</span>
+            <span className="block text-muted-foreground">Al cobrar en el punto de venta o al pagarse un pedido web, la boleta o factura se numera y se envía sola a Nubefact en unos segundos. Si algo falla, queda pendiente en Comprobantes con el motivo. Apagado, emites con los botones de Comprobantes.</span></span>
+        </label>
       </>}
 
       {data && (!data.linked || editing) && data.available && <>

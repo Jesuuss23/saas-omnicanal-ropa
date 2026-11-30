@@ -2,7 +2,6 @@ package com.saas.omnicanal.fiscal.repository;
 
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -72,29 +71,6 @@ public class FiscalProductionRepository {
                        activated_by=CASE WHEN ?='ACTIVE' THEN ? END, revision=revision+1, updated_at=now()
                  WHERE tenant_id=? AND revision=?
                 """, status, status, status, by, tenant, revision) == 1;
-    }
-
-    // --- Conciliación automática ---
-
-    public record Due(UUID tenant, UUID sale) {}
-
-    /**
-     * Toma comprobantes en revisión cuya próxima consulta ya venció y agenda la siguiente con espera creciente
-     * (2, 4, 8… minutos, tope de 6 horas, máximo 10 intentos). Se agenda antes de consultar: un fallo no repite en bucle.
-     */
-    public List<Due> claimDue(int limit) {
-        return db.query("""
-                WITH due AS (
-                    SELECT f.tenant_id, f.sale_id FROM pos_fiscal_request f
-                      JOIN beta_pos_document_number n ON n.tenant_id = f.tenant_id AND n.sale_id = f.sale_id
-                     WHERE f.status = 'BETA_REVIEW' AND n.submitted_at IS NOT NULL AND f.reconcile_attempts < 10
-                       AND coalesce(f.next_reconcile_at, n.submitted_at + interval '2 minutes') <= now()
-                     ORDER BY coalesce(f.next_reconcile_at, n.submitted_at) LIMIT ? FOR UPDATE OF f SKIP LOCKED)
-                UPDATE pos_fiscal_request f SET reconcile_attempts = f.reconcile_attempts + 1,
-                       next_reconcile_at = now() + least(power(2, f.reconcile_attempts + 1) * interval '1 minute', interval '6 hours')
-                  FROM due WHERE f.tenant_id = due.tenant_id AND f.sale_id = due.sale_id
-                RETURNING f.tenant_id, f.sale_id
-                """, (rs, n) -> new Due(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)), limit);
     }
 
     private static Instant instant(Timestamp t) {
