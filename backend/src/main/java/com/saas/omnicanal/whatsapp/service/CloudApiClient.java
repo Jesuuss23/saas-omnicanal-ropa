@@ -22,6 +22,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Component
 public class CloudApiClient {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CloudApiClient.class);
     private final RestClient graph;
     private final ObjectMapper json;
 
@@ -49,7 +50,7 @@ public class CloudApiClient {
         JsonNode node = call(() -> graph.get()
                 .uri(u -> u.path("/{id}").queryParam("fields", "display_phone_number,verified_name,quality_rating")
                         .build(c.phoneNumberId()))
-                .headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(JsonNode.class));
+                .headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(String.class));
         return new PhoneNumber(text(node, "display_phone_number"), text(node, "verified_name"), text(node, "quality_rating"));
     }
 
@@ -60,7 +61,7 @@ public class CloudApiClient {
      */
     public void subscribeApp(CloudApiCredentials c) {
         JsonNode node = call(() -> graph.post().uri("/{waba}/subscribed_apps", c.wabaId())
-                .headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(JsonNode.class));
+                .headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(String.class));
         if (!node.path("success").asBoolean(false)) throw new GraphException(502, "Meta no confirmó la suscripción de la app a la WABA");
     }
 
@@ -78,7 +79,7 @@ public class CloudApiClient {
                                 .queryParam("limit", 100);
                         if (cursor != null) b.queryParam("after", cursor);
                         return b.build(c.wabaId());
-                    }).headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(JsonNode.class));
+                    }).headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(String.class));
             for (JsonNode t : node.path("data")) {
                 result.add(new Template(t.path("id").asText(), t.path("name").asText(), t.path("language").asText(),
                         text(t, "category"), t.path("status").asText("UNKNOWN"),
@@ -122,7 +123,7 @@ public class CloudApiClient {
     /** Archivo recibido: {@code GET /{media-id}} da una URL temporal, que se descarga con el mismo token. */
     public Downloaded download(CloudApiCredentials c, String mediaId) {
         JsonNode meta = call(() -> graph.get().uri("/{id}", mediaId).headers(h -> h.setBearerAuth(c.accessToken()))
-                .retrieve().body(JsonNode.class));
+                .retrieve().body(String.class));
         String url = meta.path("url").asText("");
         if (!url.startsWith("https://")) throw new GraphException(502, "Meta no devolvió la URL del archivo");
         byte[] content = graph.get().uri(java.net.URI.create(url)).headers(h -> h.setBearerAuth(c.accessToken()))
@@ -146,13 +147,13 @@ public class CloudApiClient {
             parts.add("file", new org.springframework.http.HttpEntity<>(new org.springframework.core.io.ByteArrayResource(content) {
                 @Override public String getFilename() { return fileName == null ? "archivo" : fileName; }
             }, headers));
-            JsonNode uploaded = graph.post().uri("/{id}/media", c.phoneNumberId()).headers(h -> h.setBearerAuth(c.accessToken()))
-                    .contentType(MediaType.MULTIPART_FORM_DATA).body(parts).retrieve().body(JsonNode.class);
+            JsonNode uploaded = parse(graph.post().uri("/{id}/media", c.phoneNumberId()).headers(h -> h.setBearerAuth(c.accessToken()))
+                    .contentType(MediaType.MULTIPART_FORM_DATA).body(parts).retrieve().body(String.class));
             mediaId = uploaded == null ? "" : uploaded.path("id").asText("");
         } catch (RestClientResponseException ex) {
             return SendResult.rejected(describe(ex));
         } catch (RestClientException ex) {
-            return SendResult.rejected("Sin respuesta de Meta al subir el archivo");
+            return SendResult.rejected(noResponse("subir un archivo", ex));
         }
         if (mediaId.isBlank()) return SendResult.rejected("Meta no devolvió el id del archivo");
         Map<String, Object> media = new LinkedHashMap<>();
@@ -170,29 +171,50 @@ public class CloudApiClient {
 
     private SendResult send(CloudApiCredentials c, Map<String, Object> payload) {
         try {
-            JsonNode node = graph.post().uri("/{id}/messages", c.phoneNumberId())
+            JsonNode node = parse(graph.post().uri("/{id}/messages", c.phoneNumberId())
                     .headers(h -> h.setBearerAuth(c.accessToken())).contentType(MediaType.APPLICATION_JSON)
-                    .body(payload).retrieve().body(JsonNode.class);
+                    .body(payload).retrieve().body(String.class));
             String id = node == null ? "" : node.path("messages").path(0).path("id").asText("");
             return id.isBlank() ? SendResult.unknown("Meta no devolvió el id del mensaje") : SendResult.accepted(id);
         } catch (RestClientResponseException ex) {
             String error = describe(ex);
             return ex.getStatusCode().is4xxClientError() ? SendResult.rejected(error) : SendResult.unknown(error);
         } catch (RestClientException ex) {
-            return SendResult.unknown("Sin respuesta de Meta");
+            return SendResult.unknown(noResponse("enviar un mensaje", ex));
         }
     }
 
-    private JsonNode call(java.util.function.Supplier<JsonNode> request) {
+    /**
+     * Graph API responde muchos GET con {@code Content-Type: text/javascript}, que el conversor JSON de Spring no acepta
+     * (la llamada fallaba como "Sin respuesta de Meta" aunque Meta sí respondió). Por eso se lee el cuerpo como texto.
+     */
+    private JsonNode call(java.util.function.Supplier<String> request) {
         try {
-            JsonNode node = request.get();
+            JsonNode node = parse(request.get());
             if (node == null) throw new GraphException(502, "Respuesta vacía de Meta");
             return node;
         } catch (RestClientResponseException ex) {
             throw new GraphException(ex.getStatusCode().value(), describe(ex));
         } catch (RestClientException ex) {
-            throw new GraphException(502, "Sin respuesta de Meta");
+            throw new GraphException(502, noResponse("consultar la Graph API", ex));
         }
+    }
+
+    private JsonNode parse(String body) {
+        if (body == null || body.isBlank()) return null;
+        try {
+            return json.readTree(body);
+        } catch (RuntimeException ex) {
+            throw new GraphException(502, "Meta devolvió una respuesta que no es JSON");
+        }
+    }
+
+    /** Fallo de red o de lectura: se registra la causa real y se devuelve un texto que la nombra. */
+    private static String noResponse(String action, RestClientException ex) {
+        Throwable cause = ex.getMostSpecificCause();
+        log.warn("WhatsApp Cloud API: falló {}: {}", action, cause.toString(), ex);
+        String detail = cause.getMessage() == null || cause.getMessage().isBlank() ? cause.getClass().getSimpleName() : cause.getMessage();
+        return "Sin respuesta de Meta al " + action + " (" + (detail.length() > 200 ? detail.substring(0, 200) : detail) + ")";
     }
 
     private String describe(RestClientResponseException ex) {

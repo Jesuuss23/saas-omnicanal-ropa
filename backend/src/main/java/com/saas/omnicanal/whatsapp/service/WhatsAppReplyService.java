@@ -149,8 +149,8 @@ public class WhatsAppReplyService {
         String state;
         try {
             state = evolution.state(name);
-        } catch (RestClientException | ResponseStatusException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo consultar Evolution API. Intenta nuevamente.");
+        } catch (RestClientException ex) {
+            throw EvolutionConnectionService.unreachable(ex);
         }
         channels.saveEvolutionState(store, state);
         if (!"CONNECTED".equals(state) || !channels.bindEvolutionInstance(store, name))

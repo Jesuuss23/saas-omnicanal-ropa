@@ -120,7 +120,7 @@ class CategoryResourceController {
         if (storage.enabled()) {
             try { stored=storage.upload(store,MediaStorage.Folder.CATALOGS,bytes,mime,kind==Kind.PDF?"catalogo.pdf":null); }
             catch (MediaStorage.StorageException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"No se pudo guardar el archivo. Inténtalo otra vez.");
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"No se pudo guardar el archivo. " + e.getMessage(), e);
             }
             storage.deleteOnRollback(stored);
         }

@@ -43,7 +43,8 @@ public class EvolutionApiClient {
             JsonNode result = api().get().uri("/instance/connectionState/{name}", name).retrieve().body(JsonNode.class);
             String state = result == null ? "" : result.path("instance").path("state").asText(result.path("state").asText(""));
             String mapped = mapState(state);
-            if (mapped == null) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+            if (mapped == null) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Evolution API devolvió un estado desconocido: " + (state.length() > 40 ? state.substring(0, 40) : state));
             return mapped;
         } catch (RestClientResponseException ex) {
             if (ex.getStatusCode().value() == 404) return "UNLINKED";

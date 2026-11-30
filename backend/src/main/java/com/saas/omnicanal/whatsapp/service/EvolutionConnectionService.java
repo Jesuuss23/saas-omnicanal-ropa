@@ -34,6 +34,16 @@ public class EvolutionConnectionService {
         this.callbackBase = callbackBase.replaceAll("/+$", "");
     }
 
+    /** Error de red o de Evolution: registra la causa real y la incluye en el mensaje del panel. */
+    static ResponseStatusException unreachable(RestClientException ex) {
+        Throwable cause = ex.getMostSpecificCause();
+        org.slf4j.LoggerFactory.getLogger(EvolutionConnectionService.class)
+                .warn("Evolution API: la llamada falló: {}", cause.toString(), ex);
+        String detail = cause.getMessage() == null || cause.getMessage().isBlank() ? cause.getClass().getSimpleName() : cause.getMessage();
+        return new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo consultar Evolution API ("
+                + (detail.length() > 200 ? detail.substring(0, 200) : detail) + ").", ex);
+    }
+
     private String instance(UUID store) {
         if (!evolution.configured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         return EvolutionApiClient.instanceName(store);
@@ -50,7 +60,7 @@ public class EvolutionConnectionService {
             remember(store, name, state);
             return new Connection(state, null);
         } catch (RestClientException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+            throw unreachable(ex);
         }
     }
 
@@ -79,7 +89,7 @@ public class EvolutionConnectionService {
             String qr = evolution.connect(name);
             return new Connection(qr == null ? evolution.state(name) : "PAIRING", qr);
         } catch (RestClientException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+            throw unreachable(ex);
         }
     }
 
@@ -91,7 +101,7 @@ public class EvolutionConnectionService {
             evolution.setWebhook(name, callbackBase + EvolutionWebhookService.ROOT + "/" + store,
                     Map.of(EvolutionWebhookService.HEADER, webhooks.credential(store)));
         } catch (RestClientException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+            throw unreachable(ex);
         }
     }
 }

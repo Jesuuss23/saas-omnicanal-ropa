@@ -44,7 +44,7 @@ public class ProductImageService {
             try {
                 stored = storage.upload(tenant, MediaStorage.Folder.PRODUCTS, upload.content(), upload.mediaType(), null);
             } catch (MediaStorage.StorageException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo guardar la foto. Inténtalo otra vez.");
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo guardar la foto. " + e.getMessage(), e);
             }
             storage.deleteOnRollback(stored);
         }

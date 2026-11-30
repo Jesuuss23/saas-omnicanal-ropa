@@ -21,6 +21,7 @@ No hay JWT: las sesiones del panel usan cookie de sesión de Spring Security y n
 | `DB_URL` | URL JDBC: `jdbc:postgresql://host:puerto/base` | `jdbc:postgresql://localhost:5432/omni` | La de tu PostgreSQL gestionado, con `?sslmode=require` si el proveedor lo pide |
 | `DB_USERNAME` | Texto | `omni` | Usuario propio de la app, sin permisos de superusuario |
 | `DB_PASSWORD` | Texto | `omni` | Contraseña larga generada |
+| `DB_POOL_MAX_LIFETIME_MS` / `DB_POOL_IDLE_TIMEOUT_MS` | Milisegundos, opcional (vida máxima e inactividad de cada conexión del pool) | `240000` / `120000` | Bájalos si Neon u otro pooler corta las conexiones antes |
 
 Sin estas tres variables el backend no arranca.
 
