@@ -24,6 +24,7 @@ type Detail=Pick<Order,"items"|"total"|"freeDelivery"|"deliveryFee"|"method"> & 
   reservationExpiresAt?:string;
   pickup?:{address:string;hours:string}|null;
   store?:{name:string;primaryColor:string|null;logoVersion:number|null;whatsappPhone:string|null;logoUrl?:string|null}|null;
+  receipt?:{kind:string;series:string;number:number;pdfUrl:string|null}|null;
 };
 
 export default function OrderTracking() {
@@ -159,6 +160,13 @@ function OrderDetails({store,order,token}:{store:string;order:string;token:strin
             {amounts?.total!==null && amounts?.total!==undefined && <div className="mt-1 flex justify-between border-t pt-2 text-base font-semibold"><dt>Total</dt><dd className="tabular-nums">{money.format(amounts.total)}</dd></div>}
           </dl>
         </section>
+
+        {detail.receipt && <section className="rounded-2xl border bg-card p-5 shadow-sm">
+          <h2 className="font-semibold">Comprobante electrónico</h2>
+          <p className="mt-1 text-sm">{detail.receipt.kind==="FACTURA"?"Factura":"Boleta"} {detail.receipt.series}-{String(detail.receipt.number).padStart(8,"0")}</p>
+          {detail.receipt.pdfUrl && <a href={detail.receipt.pdfUrl} target="_blank" rel="noopener noreferrer"
+            className="mt-2 inline-block text-sm font-medium text-[var(--store)] underline">Descargar PDF</a>}
+        </section>}
 
         {detail.pickup && <section className="rounded-2xl border bg-card p-5 shadow-sm">
           <h2 className="flex items-center gap-2 font-semibold"><MapPin className="size-4 text-[var(--store)]"/>Recojo en tienda</h2>

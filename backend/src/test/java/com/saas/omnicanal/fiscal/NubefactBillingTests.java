@@ -68,15 +68,15 @@ class NubefactBillingTests {
     void posBoletaIsNumberedSentAcceptedAndItsXmlCanBeDownloaded() throws Exception {
         UUID store = connected();
         UUID sale = sale(store);
-        mvc.perform(post("/api/owner/stores/{s}/billing/pos-documents/{sale}/number", store, sale).with(owner(store)).with(csrf()))
+        mvc.perform(post("/api/owner/stores/{s}/billing/documents/{doc}/number", store, sale).with(owner(store)).with(csrf()))
                 .andExpect(MockMvcResultMatchers.status().isOk()).andExpect(jsonPath("$.series").value("BBB1"));
         String xml = zip("20123456789-03-BBB1-1.xml", "<Invoice/>");
         when(provider.send(any(), anyMap())).thenReturn(json.readTree("""
                 {"aceptada_por_sunat":true,"sunat_description":"La Boleta numero BBB1-1, ha sido aceptada","sunat_responsecode":"0",
                  "xml_zip_base64":"%s","cdr_zip_base64":"%s","enlace_del_pdf":"https://www.nubefact.com/cpe/abc.pdf"}
                 """.formatted(xml, zip("R-x.xml", "<cdr/>"))));
-        mvc.perform(post("/api/owner/stores/{s}/billing/pos-documents/{sale}/send", store, sale).with(owner(store)).with(csrf()))
-                .andExpect(MockMvcResultMatchers.status().isOk()).andExpect(jsonPath("$.status").value("BETA_ACCEPTED"));
+        mvc.perform(post("/api/owner/stores/{s}/billing/documents/{doc}/send", store, sale).with(owner(store)).with(csrf()))
+                .andExpect(MockMvcResultMatchers.status().isOk()).andExpect(jsonPath("$.status").value("ACCEPTED"));
 
         @SuppressWarnings("unchecked")
         var body = (org.mockito.ArgumentCaptor<Map<String, Object>>) (Object) org.mockito.ArgumentCaptor.forClass(Map.class);
@@ -85,16 +85,18 @@ class NubefactBillingTests {
         assertEquals("BBB1", body.getValue().get("serie"));
         assertEquals(new java.math.BigDecimal("59.00"), body.getValue().get("total"));
 
-        mvc.perform(get("/api/owner/stores/{s}/billing/pos-documents", store).with(owner(store)))
+        mvc.perform(get("/api/owner/stores/{s}/billing/documents?channel=POS", store).with(owner(store)))
+                .andExpect(jsonPath("$.documents[0].channel").value("POS"))
+                .andExpect(jsonPath("$.documents[0].number").value(1))
                 .andExpect(jsonPath("$.documents[0].hasXml").value(true))
                 .andExpect(jsonPath("$.documents[0].pdfUrl").value("https://www.nubefact.com/cpe/abc.pdf"))
                 .andExpect(jsonPath("$.documents[0].submission.description").value("La Boleta numero BBB1-1, ha sido aceptada"));
-        String file = mvc.perform(get("/api/owner/stores/{s}/billing/pos-documents/{sale}/files/xml", store, sale).with(owner(store)))
+        String file = mvc.perform(get("/api/owner/stores/{s}/billing/documents/{doc}/files/xml", store, sale).with(owner(store)))
                 .andExpect(MockMvcResultMatchers.status().isOk()).andReturn().getResponse().getContentAsString();
         assertEquals("<Invoice/>", new String(Base64.getDecoder().decode(json.readTree(file).path("content").asText())));
         // Ya aceptado: no se vuelve a enviar.
-        mvc.perform(post("/api/owner/stores/{s}/billing/pos-documents/{sale}/send", store, sale).with(owner(store)).with(csrf()))
-                .andExpect(jsonPath("$.status").value("BETA_ACCEPTED"));
+        mvc.perform(post("/api/owner/stores/{s}/billing/documents/{doc}/send", store, sale).with(owner(store)).with(csrf()))
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
         verify(provider, times(1)).send(any(), anyMap());
     }
 
@@ -102,22 +104,21 @@ class NubefactBillingTests {
     void validationErrorIsReadableAndAllowsResendWhileLostResponseIsOnlyReconciled() throws Exception {
         UUID store = connected();
         UUID sale = sale(store);
-        mvc.perform(post("/api/owner/stores/{s}/billing/pos-documents/{sale}/number", store, sale).with(owner(store)).with(csrf()));
+        mvc.perform(post("/api/owner/stores/{s}/billing/documents/{doc}/number", store, sale).with(owner(store)).with(csrf()));
         when(provider.send(any(), anyMap())).thenThrow(new InvoiceProvider.ProviderException(400, "20", "Nubefact: El campo serie no es válido", true, false));
-        mvc.perform(post("/api/owner/stores/{s}/billing/pos-documents/{sale}/send", store, sale).with(owner(store)).with(csrf()))
+        mvc.perform(post("/api/owner/stores/{s}/billing/documents/{doc}/send", store, sale).with(owner(store)).with(csrf()))
                 .andExpect(MockMvcResultMatchers.status().isUnprocessableEntity()).andExpect(r -> assertEquals("Nubefact: El campo serie no es válido", ((ResponseStatusException) r.getResolvedException()).getReason()));
         assertEquals("PENDING", fiscalStatus(store, sale), "no se generó: puede corregirse y reenviarse");
 
         reset(provider);
         when(provider.send(any(), anyMap())).thenThrow(new InvoiceProvider.ProviderException(504, null, "Sin respuesta", false, false));
-        mvc.perform(post("/api/owner/stores/{s}/billing/pos-documents/{sale}/send", store, sale).with(owner(store)).with(csrf()))
-                .andExpect(jsonPath("$.status").value("BETA_REVIEW"));
+        mvc.perform(post("/api/owner/stores/{s}/billing/documents/{doc}/send", store, sale).with(owner(store)).with(csrf()))
+                .andExpect(jsonPath("$.status").value("SUBMITTED"));
         when(provider.status(any(), eq(2), eq("BBB1"), eq(1))).thenReturn(json.readTree("""
                 {"aceptada_por_sunat":false,"sunat_responsecode":"2017","sunat_description":"El número de documento no es válido"}
                 """));
-        db.update("UPDATE pos_fiscal_request SET next_reconcile_at=now() - interval '1 minute' WHERE tenant_id=? AND sale_id=?", store, sale);
-        mvc.perform(post("/api/owner/stores/{s}/billing/pos-documents/{sale}/reconcile", store, sale).with(owner(store)).with(csrf()))
-                .andExpect(jsonPath("$.status").value("BETA_REJECTED"));
+        mvc.perform(post("/api/owner/stores/{s}/billing/documents/{doc}/reconcile", store, sale).with(owner(store)).with(csrf()))
+                .andExpect(jsonPath("$.status").value("REJECTED"));
         verify(provider, times(1)).send(any(), anyMap());
     }
 
@@ -136,17 +137,21 @@ class NubefactBillingTests {
         return store;
     }
 
-    private UUID sale(UUID store) {
+    private UUID sale(UUID store) throws Exception {
         UUID sale = UUID.randomUUID(), product = UUID.randomUUID(), variant = UUID.randomUUID();
         db.update("INSERT INTO product(id,tenant_id,name) VALUES (?,?,?)", product, store, "Polo");
         db.update("""
                 INSERT INTO product_variant(id,product_id,tenant_id,sku,size,color,price,stock_physical,stock_reserved)
                 VALUES (?,?,?,?,'M','Negro',59.00,5,0)
                 """, variant, product, store, "POLO-" + variant.toString().substring(0, 8));
-        db.update("INSERT INTO pos_sale(tenant_id,id,method,total,request_signature) VALUES (?,?,'CASH',59.00,'x')", store, sale);
-        db.update("INSERT INTO pos_sale_line(tenant_id,sale_id,variant_id,name,sku,size,unit_price,quantity) VALUES (?,?,?,'Polo','POLO-1','M',59.00,1)", store, sale, variant);
-        db.update("INSERT INTO pos_fiscal_request(tenant_id,sale_id,kind) VALUES (?,?,'BOLETA')", store, sale);
-        return sale;
+        // Venta real del POS con boleta: el comprobante nace en la misma transacción que la venta.
+        mvc.perform(post("/api/owner/stores/{s}/pos/sales", store).with(owner(store)).with(csrf())
+                        .contentType("application/json").content("""
+                                {"id":"%s","method":"CASH","cashReceived":100,"lines":[{"id":"%s","quantity":1,"price":59.00}],
+                                 "fiscal":{"kind":"BOLETA"}}
+                                """.formatted(sale, variant)))
+                .andExpect(MockMvcResultMatchers.status().isOk()).andExpect(jsonPath("$.fiscalStatus").value("PENDING"));
+        return db.queryForObject("SELECT id FROM fiscal_document WHERE tenant_id=? AND pos_sale_id=?", UUID.class, store, sale);
     }
 
     private static BillingAccountService.Input input(String url, String token) {
@@ -161,8 +166,8 @@ class NubefactBillingTests {
         return org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf();
     }
 
-    private String fiscalStatus(UUID store, UUID sale) {
-        return db.queryForObject("SELECT status FROM pos_fiscal_request WHERE tenant_id=? AND sale_id=?", String.class, store, sale);
+    private String fiscalStatus(UUID store, UUID doc) {
+        return db.queryForObject("SELECT status FROM fiscal_document WHERE tenant_id=? AND id=?", String.class, store, doc);
     }
 
     private static String zip(String name, String content) throws Exception {

@@ -67,7 +67,7 @@ test("panel del propietario carga todas sus secciones", async ({page}, info) => 
   await expect(page.getByRole("heading", {name: "Hola, Tienda E2E"})).toBeVisible();
   await expect(page.getByText("Configura tu tienda")).toBeVisible();
   const nav = page.getByRole("navigation");
-  for (const link of ["Pedidos web", "Punto de venta", "Catálogo", "Clientes", "WhatsApp", "Apariencia", "Asistente IA", "Marketing", "Cobros", "Facturación", "Equipo", "Plan", "Cuenta y seguridad"]) {
+  for (const link of ["Pedidos web", "Punto de venta", "Comprobantes", "Catálogo", "Clientes", "WhatsApp", "Apariencia", "Asistente IA", "Marketing", "Cobros", "Facturación", "Equipo", "Plan", "Cuenta y seguridad"]) {
     await nav.getByRole("link", {name: link, exact: true}).click();
     await expect(page.getByRole("heading", {name: link, exact: true, level: 1})).toBeVisible();
     if (link === "WhatsApp") {
@@ -78,6 +78,7 @@ test("panel del propietario carga todas sus secciones", async ({page}, info) => 
     if (link === "Asistente IA") await expect(page.getByRole("heading", {name: "Pruébala"})).toBeVisible();
     if (link === "Marketing") await expect(page.getByText("Nueva campaña")).toBeVisible();
     if (link === "Facturación") await expect(page.getByText("Emisión en producción")).toBeVisible();
+    if (link === "Comprobantes") await expect(page.getByRole("tab", {name: "Tienda virtual"})).toBeVisible();
     if (link === "Cobros") await expect(page.getByRole("heading", {name: "Cobros en línea con Culqi"})).toBeVisible();
     if (link === "Catálogo") await expect(page.getByRole("checkbox", {name: "Etiqueta QR de E2E-POLO-M"})).toBeVisible();
     if (link === "Punto de venta") {

@@ -282,7 +282,16 @@ El dinero de cada venta web va directo a la cuenta Culqi del comercio: el SaaS c
   RUTA y TOKEN) y guarda el TOKEN cifrado con `SecretCipher` en `store_billing_account`. Solo se aceptan RUTAs `https://…nubefact.com/…`.
 - Abstracción: `InvoiceProvider` (`test`, `send`, `status`) con la implementación `NubefactInvoiceProvider`
   (`POST` a la RUTA con `Authorization: Token token="…"`, operaciones `generar_comprobante` y `consultar_comprobante`).
-- POS: asignar número (serie de la cuenta), enviar y consultar estado. El envío se marca antes de llamar a Nubefact; si
-  Nubefact responde que no lo generó (datos o credenciales inválidos) vuelve a pendiente con el mensaje legible y puede
-  reenviarse; si no hay respuesta queda en revisión y solo se consulta. La respuesta se guarda en
-  `beta_pos_document_number.provider_response` (XML y CDR en zip, enlace al PDF).
+- Comprobantes unificados (V51): cada boleta o factura es un `fiscal_document` con su canal (`POS` o `WEB`) y un detalle
+  inmutable (`fiscal_document_line`). Nace cuando la venta se concreta: al cobrar en el POS o cuando el pedido web queda
+  `PAID` (misma transacción que `markPaid`). En la web, sin datos se emite boleta «Cliente varios» hasta S/ 700; sobre
+  ese monto el checkout exige documento y la factura exige RUC, razón social y dirección. El delivery cobrado va como
+  línea de servicio (`ZZ`, código `DELIVERY`).
+- Bandeja **Comprobantes** (`/billing/documents`): asignar número (serie de la cuenta, cuenta para `fiscal.documents.monthly`),
+  enviar y consultar estado, de ambos canales. El envío se marca antes de llamar a Nubefact; si Nubefact responde que no
+  lo generó (datos o credenciales inválidos) vuelve a pendiente con el mensaje legible y puede reenviarse; si no hay
+  respuesta queda `SUBMITTED` y solo se consulta (`FiscalReconciler`). La respuesta se guarda en
+  `fiscal_document.provider_response` (XML y CDR en zip, enlace al PDF).
+- Emisión automática (interruptor `store_billing_account.auto_emit`, apagado por defecto): `FiscalAutoEmitter` numera y
+  envía los pendientes cada 15 s (`fiscal.auto-emit-delay-ms`). Cada comprobante se intenta solo una vez; si falla queda
+  pendiente con el motivo (`last_error`) para los botones manuales.

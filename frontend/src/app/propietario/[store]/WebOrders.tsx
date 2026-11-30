@@ -9,16 +9,19 @@ import {Badge} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
 import {Card} from "@/components/ui/card";
 import {EmptyState} from "@/components/ui/empty-state";
-import {Input, Textarea} from "@/components/ui/input";
+import {Input, NativeSelect, Textarea} from "@/components/ui/input";
 import {Field} from "@/components/ui/label";
 import {Skeleton} from "@/components/ui/skeleton";
 import {Pagination} from "@/components/console/Pagination";
 import {cn} from "@/lib/utils";
 import {useApiData} from "@/lib/useApiData";
+import Link from "next/link";
+import {receiptNumber, receiptStatus} from "./Receipts";
 
 const labels={PENDING_PAYMENT:"Pendiente de pago",PAID:"Pagado",CANCELLED:"Cancelado",EXPIRED:"Vencido"};
 const tones={PENDING_PAYMENT:"warning",PAID:"success",CANCELLED:"neutral",EXPIRED:"neutral"} as const;
-type Order={id:string;name:string;phone:string;total:number;status:keyof typeof labels;createdAt:string;method?:string;address?:string;pickupHours?:string;freeDelivery?:boolean;fee?:number|null;latitude?:number|null;longitude?:number|null};
+type Order={id:string;name:string;phone:string;total:number;status:keyof typeof labels;createdAt:string;method?:string;address?:string;pickupHours?:string;freeDelivery?:boolean;fee?:number|null;latitude?:number|null;longitude?:number|null;
+  receipt?:{id:string;kind:string;status:"PENDING"|"SUBMITTED"|"ACCEPTED"|"REJECTED";series:string|null;number:number|null;lastError:string|null}|null;fiscalKind?:string|null};
 type Page={orders:Order[];more:boolean};
 type Item={variant:string;name:string;size:string;color:string|null;quantity:number;unitPrice:number};
 const money=new Intl.NumberFormat("es-PE",{style:"currency",currency:"PEN"});
@@ -124,6 +127,64 @@ function DeliveryQuote({store,order,send,refresh}:{store:string;order:Order;send
   </form>;
 }
 
+/** Comprobante del pedido: su estado, o el formulario para emitirlo si el pedido pagado aún no tiene uno. */
+function OrderReceipt({store,order,send,refresh}:{store:string;order:Order;send:Send;refresh:()=>void}) {
+  const [open,setOpen]=useState(false);
+  const [form,setForm]=useState({kind:"BOLETA",documentType:"DNI",documentNumber:"",customerName:"",address:""});
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  const receipt=order.receipt;
+  if (receipt) return <p className="flex flex-wrap items-center gap-2 text-sm">
+    <span className="text-muted-foreground">Comprobante:</span>
+    <Link className="text-primary underline-offset-4 hover:underline" href={"/propietario/"+store+"/comprobantes"}>
+      {receipt.kind==="FACTURA"?"Factura":"Boleta"}{receiptNumber(receipt.series,receipt.number) ? " "+receiptNumber(receipt.series,receipt.number) : ""}</Link>
+    <Badge variant={receipt.status==="ACCEPTED"?"success":receipt.status==="REJECTED"?"destructive":receipt.status==="PENDING"?"warning":"default"}>{receiptStatus[receipt.status] ?? receipt.status}</Badge>
+  </p>;
+  if (order.status!=="PAID") return null;
+  const set=(key:keyof typeof form)=>(e:{target:{value:string}})=>setForm(f=>({...f,[key]:e.target.value}));
+  const invoice=form.kind==="FACTURA";
+  const documentType=invoice ? "RUC" : form.documentType;
+  if (!open) return <div className="flex flex-wrap items-center gap-2 text-sm">
+    <span className="text-muted-foreground">Sin comprobante (faltan datos del comprador).</span>
+    <Button type="button" size="sm" variant="outline" onClick={()=>setOpen(true)}>Emitir boleta o factura</Button>
+  </div>;
+  return <form className="grid gap-3 rounded-lg border p-3" onSubmit={async e=>{
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);setMessage("");
+    try {
+      const body={webOrder:order.id,kind:form.kind,documentType:documentType || null,
+        documentNumber:documentType ? form.documentNumber.trim() : null,customerName:documentType ? form.customerName.trim() : null,
+        address:invoice ? form.address.trim() : null};
+      const res=await send("stores/"+store+"/billing/documents",JSON.stringify(body));
+      if (!res.ok) throw new Error(await errorMessage(res,"No se pudo crear el comprobante."));
+      setOpen(false);
+      refresh();
+    } catch(err) {setMessage(err instanceof Error?err.message:"No se pudo crear el comprobante.");}
+    finally {setBusy(false);}
+  }}>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Field label="Comprobante" htmlFor={"kind-"+order.id}>
+        <NativeSelect id={"kind-"+order.id} value={form.kind} onChange={set("kind")}><option value="BOLETA">Boleta</option><option value="FACTURA">Factura</option></NativeSelect></Field>
+      {!invoice && <Field label="Documento" htmlFor={"doctype-"+order.id}>
+        <NativeSelect id={"doctype-"+order.id} value={form.documentType} onChange={set("documentType")}>
+          <option value="">Sin identificación (hasta S/ 700)</option><option value="DNI">DNI</option><option value="CE">Carné de extranjería</option><option value="PASSPORT">Pasaporte</option>
+        </NativeSelect></Field>}
+      {documentType && <Field label={invoice?"RUC":"Número de documento"} htmlFor={"docnum-"+order.id}>
+        <Input id={"docnum-"+order.id} required value={form.documentNumber} maxLength={invoice?11:documentType==="DNI"?8:20} onChange={set("documentNumber")}/></Field>}
+      {documentType && <Field label={invoice?"Razón social":"Nombre completo"} htmlFor={"docname-"+order.id}>
+        <Input id={"docname-"+order.id} required value={form.customerName} maxLength={200} onChange={set("customerName")}/></Field>}
+      {invoice && <Field label="Dirección fiscal" htmlFor={"docaddr-"+order.id} className="sm:col-span-2">
+        <Input id={"docaddr-"+order.id} required value={form.address} maxLength={250} onChange={set("address")}/></Field>}
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <Button loading={busy}>Crear comprobante</Button>
+      <Button type="button" variant="outline" disabled={busy} onClick={()=>setOpen(false)}>Cancelar</Button>
+    </div>
+    {message && <p role="status" className="text-sm text-destructive">{message}</p>}
+  </form>;
+}
+
 const filters:[string,string][] = [["","Todos"],["PENDING_PAYMENT","Pendientes"],["PAID","Pagados"],["CANCELLED","Cancelados"],["EXPIRED","Vencidos"]];
 
 export default function WebOrders({store,send}:{store:string;send:Send}) {
@@ -166,6 +227,7 @@ export default function WebOrders({store,send}:{store:string;send:Send}) {
           {o.method==="DELIVERY" && o.status==="PENDING_PAYMENT" && !o.freeDelivery && o.fee==null &&
             <DeliveryQuote store={store} order={o} send={send} refresh={refresh}/>}
           <DeliveryDirections order={o}/>
+          <OrderReceipt store={store} order={o} send={send} refresh={refresh}/>
           <div className="flex flex-wrap items-start gap-2">
             <Button variant="ghost" size="sm" aria-expanded={open} onClick={()=>setExpanded(open?"":o.id)}>
               <ChevronDown className={cn("transition-transform", open && "rotate-180")}/>{open?"Ocultar prendas":"Ver prendas"}</Button>
