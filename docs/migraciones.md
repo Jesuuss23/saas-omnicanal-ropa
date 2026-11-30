@@ -34,6 +34,7 @@ Las migraciones viven en `backend/src/main/resources/db/migration` y se aplican 
 | V48 | Cobros de tiendas con Culqi: limpia Mercado Pago (`store_payment_account` solo `CULQI`, sin tablas OAuth ni preferencias) y renombra la capacidad a `payments.online` |
 | V49 | Facturación con Nubefact: `store_billing_account` por tienda (RUTA, TOKEN cifrado, ambiente y series), elimina `beta_company_registration` y libera las series del contador |
 | V51 | Facturación unificada: `fiscal_document` y `fiscal_document_line` para POS y web (copia los comprobantes de `pos_fiscal_request`), `auto_emit` en la cuenta Nubefact, datos fiscales del comprador en `web_checkout_order` y `sku` en `web_order_item` |
+| V52 | Diagnóstico del webhook de Cloud API en `whatsapp_cloud_credential` (suscripción a la WABA, último webhook recibido y último rechazo) |
 
 Nota: V2 repite `CREATE TABLE IF NOT EXISTS` de V1. Es inofensivo y no se toca porque ya está aplicada.
 

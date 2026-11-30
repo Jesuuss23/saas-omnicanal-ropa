@@ -99,11 +99,16 @@ Datos que pide el panel (Meta for Developers → tu app → WhatsApp → Configu
 | Clave secreta de la app (app secret) | Configuración de la app → Básica | Verifica `X-Hub-Signature-256`; sin ella el webhook rechaza todo |
 
 Después de guardar:
-1. El panel verifica las credenciales con Meta y muestra el número y nombre verificado.
+1. El panel verifica las credenciales con Meta y muestra el número y nombre verificado. Si responden, el backend
+   también suscribe la app a los webhooks de la WABA (`POST /{waba_id}/subscribed_apps`; sin esto Meta no entrega los
+   mensajes de un número real), sincroniza las plantillas y, si la conexión por QR no está activa, cambia el canal
+   activo a Cloud API para que la bandeja responda por ahí.
 2. Copiar la **URL de devolución de llamada** y el **token de verificación** que muestra el panel en
    *WhatsApp → Configuración → Webhook* de la app de Meta y suscribir el campo `messages`.
-3. *Sincronizar con Meta* trae las plantillas de la WABA.
-4. *Entorno de prueba*: ingresar un número (formato `51987654321`) y enviar una plantilla aprobada o un texto.
+3. *Sincronizar con Meta* vuelve a traer las plantillas de la WABA.
+4. El bloque *Recepción de mensajes* muestra si la app quedó suscrita, cuándo llegó el último webhook válido y el motivo
+   del último rechazo (falta la clave secreta, la firma no coincide, llegó otro `phone_number_id`).
+5. *Entorno de prueba*: ingresar un número (formato `51987654321`) y enviar una plantilla aprobada o un texto.
    Con el número de prueba de Meta, el destinatario debe estar en la lista de números permitidos y fuera de la
    ventana de 24 h solo se aceptan plantillas.
 

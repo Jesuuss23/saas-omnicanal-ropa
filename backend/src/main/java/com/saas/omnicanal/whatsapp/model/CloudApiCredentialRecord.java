@@ -7,5 +7,8 @@ import java.util.UUID;
 public record CloudApiCredentialRecord(UUID tenantId, String phoneNumberId, String wabaId,
                                        byte[] accessTokenCiphertext, byte[] appSecretCiphertext,
                                        String displayPhoneNumber, String verifiedName, String qualityRating,
-                                       String status, String lastError, OffsetDateTime verifiedAt, long revision) {
+                                       String status, String lastError, OffsetDateTime verifiedAt, long revision,
+                                       OffsetDateTime webhookSubscribedAt, String webhookSubscribeError,
+                                       OffsetDateTime webhookLastReceivedAt, String webhookLastError,
+                                       OffsetDateTime webhookLastErrorAt) {
 }

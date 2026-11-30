@@ -35,7 +35,7 @@ public class CloudApiClient {
     public static class GraphException extends RuntimeException {
         private final int status;
 
-        GraphException(int status, String message) {
+        public GraphException(int status, String message) {
             super(message);
             this.status = status;
         }
@@ -51,6 +51,17 @@ public class CloudApiClient {
                         .build(c.phoneNumberId()))
                 .headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(JsonNode.class));
         return new PhoneNumber(text(node, "display_phone_number"), text(node, "verified_name"), text(node, "quality_rating"));
+    }
+
+    /**
+     * Suscribe la app del token a los webhooks de la WABA ({@code POST /{waba}/subscribed_apps}). Sin esta llamada
+     * Meta no entrega los mensajes de un número real aunque el campo "messages" esté suscrito en el panel de la app.
+     * Es idempotente.
+     */
+    public void subscribeApp(CloudApiCredentials c) {
+        JsonNode node = call(() -> graph.post().uri("/{waba}/subscribed_apps", c.wabaId())
+                .headers(h -> h.setBearerAuth(c.accessToken())).retrieve().body(JsonNode.class));
+        if (!node.path("success").asBoolean(false)) throw new GraphException(502, "Meta no confirmó la suscripción de la app a la WABA");
     }
 
     public record Template(String id, String name, String language, String category, String status, String componentsJson) {}

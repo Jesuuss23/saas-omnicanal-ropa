@@ -6,13 +6,17 @@ import com.saas.omnicanal.whatsapp.model.CloudApiChannel;
 import com.saas.omnicanal.whatsapp.model.CloudApiCredentialRecord;
 import com.saas.omnicanal.whatsapp.model.CloudApiCredentials;
 import com.saas.omnicanal.whatsapp.model.SendResult;
+import com.saas.omnicanal.whatsapp.model.WhatsAppProvider;
 import com.saas.omnicanal.whatsapp.model.WhatsAppTemplate;
 import com.saas.omnicanal.whatsapp.repository.CloudApiCredentialRepository;
+import com.saas.omnicanal.whatsapp.repository.WhatsAppChannelSettingRepository;
 import com.saas.omnicanal.whatsapp.repository.WhatsAppMessageRepository;
 import com.saas.omnicanal.whatsapp.repository.WhatsAppTemplateRepository;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -29,17 +33,22 @@ public class CloudApiService {
 
     private final CloudApiCredentialRepository credentials;
     private final WhatsAppTemplateRepository templates;
+    private static final Logger log = LoggerFactory.getLogger(CloudApiService.class);
+
     private final WhatsAppMessageRepository messages;
+    private final WhatsAppChannelSettingRepository channels;
     private final CloudApiClient client;
     private final SecretCipher cipher;
     private final String publicBase;
 
     public CloudApiService(CloudApiCredentialRepository credentials, WhatsAppTemplateRepository templates,
-                           WhatsAppMessageRepository messages, CloudApiClient client, SecretCipher cipher,
+                           WhatsAppMessageRepository messages, WhatsAppChannelSettingRepository channels,
+                           CloudApiClient client, SecretCipher cipher,
                            @Value("${PUBLIC_API_BASE_URL:${EVOLUTION_CALLBACK_BASE_URL:}}") String publicBase) {
         this.credentials = credentials;
         this.templates = templates;
         this.messages = messages;
+        this.channels = channels;
         this.client = client;
         this.cipher = cipher;
         this.publicBase = publicBase.replaceAll("/+$", "");
@@ -59,9 +68,10 @@ public class CloudApiService {
         return credentials.find(store).map(r -> new CloudApiChannel(true, r.phoneNumberId(), r.wabaId(),
                         r.accessTokenCiphertext() != null, r.appSecretCiphertext() != null, r.displayPhoneNumber(),
                         r.verifiedName(), r.qualityRating(), r.status(), r.lastError(), r.verifiedAt(), r.revision(),
-                        url, verify, ready))
+                        url, verify, ready, r.webhookSubscribedAt(), r.webhookSubscribeError(),
+                        r.webhookLastReceivedAt(), r.webhookLastError(), r.webhookLastErrorAt()))
                 .orElse(new CloudApiChannel(false, null, null, false, false, null, null, null, "NOT_CONFIGURED",
-                        null, null, 0, url, verify, ready));
+                        null, null, 0, url, verify, ready, null, null, null, null, null));
     }
 
     public record CredentialsInput(String phoneNumberId, String wabaId, String accessToken, String appSecret, long revision) {}
@@ -97,6 +107,14 @@ public class CloudApiService {
         templates.replaceAll(store, List.of());
     }
 
+    public void webhookReceived(UUID store) {
+        credentials.markWebhookReceived(store);
+    }
+
+    public void webhookRejected(UUID store, String reason) {
+        credentials.markWebhookError(store, reason);
+    }
+
     public Optional<CloudApiCredentials> credentials(UUID store) {
         return credentials.find(store).map(r -> decrypt(store, r));
     }
@@ -112,7 +130,11 @@ public class CloudApiService {
                 new ResponseStatusException(HttpStatus.CONFLICT, "Primero guarda las credenciales de Cloud API"));
     }
 
-    /** Consulta el número en Meta: confirma que el token tiene acceso al phone_number_id. */
+    /**
+     * Consulta el número en Meta (confirma que el token tiene acceso al phone_number_id) y, si responde, deja la
+     * conexión lista para usar: suscribe la app a los webhooks de la WABA, sincroniza las plantillas y, si la conexión
+     * por QR no está activa, hace que la bandeja responda por Cloud API.
+     */
     public CloudApiChannel verify(UUID store) {
         var record = requireRecord(store);
         var creds = decrypt(store, record);
@@ -121,7 +143,22 @@ public class CloudApiService {
             credentials.markVerified(store, record.revision(), phone.displayPhoneNumber(), phone.verifiedName(), phone.qualityRating());
         } catch (CloudApiClient.GraphException ex) {
             credentials.markInvalid(store, record.revision(), ex.getMessage());
+            return channel(store);
         }
+        try {
+            client.subscribeApp(creds);
+            credentials.markSubscribed(store, record.revision(), null);
+        } catch (CloudApiClient.GraphException ex) {
+            credentials.markSubscribed(store, record.revision(), ex.getMessage());
+        }
+        try {
+            replaceTemplates(store, client.templates(creds));
+        } catch (CloudApiClient.GraphException ex) {
+            log.warn("WhatsApp Cloud API: no se pudieron sincronizar las plantillas de {}: {}", store, ex.getMessage());
+        }
+        if (channels.activeProvider(store) == WhatsAppProvider.EVOLUTION
+                && channels.evolutionState(store).map(s -> !"CONNECTED".equals(s.state())).orElse(true))
+            channels.setActiveProvider(store, WhatsAppProvider.CLOUD_API);
         return channel(store);
     }
 
@@ -136,10 +173,14 @@ public class CloudApiService {
         } catch (CloudApiClient.GraphException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, ex.getMessage());
         }
-        templates.replaceAll(store, remote.stream().map(t -> new WhatsAppTemplateRepository.Row(t.id(), t.name(),
-                t.language(), t.category(), t.status(), t.componentsJson())).toList());
+        replaceTemplates(store, remote);
         var list = templates.list(store);
         return new SyncResult(list.size(), list);
+    }
+
+    private void replaceTemplates(UUID store, List<CloudApiClient.Template> remote) {
+        templates.replaceAll(store, remote.stream().map(t -> new WhatsAppTemplateRepository.Row(t.id(), t.name(),
+                t.language(), t.category(), t.status(), t.componentsJson())).toList());
     }
 
     public List<WhatsAppTemplate> templates(UUID store) {

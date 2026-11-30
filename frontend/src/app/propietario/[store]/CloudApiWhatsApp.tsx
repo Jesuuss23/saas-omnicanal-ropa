@@ -7,7 +7,8 @@ type Channel = {
   configured:boolean; phoneNumberId:string|null; wabaId:string|null; accessTokenConfigured:boolean;
   appSecretConfigured:boolean; displayPhoneNumber:string|null; verifiedName:string|null; qualityRating:string|null;
   status:string; lastError:string|null; revision:number; webhookUrl:string|null; webhookVerifyToken:string|null;
-  encryptionReady:boolean;
+  encryptionReady:boolean; webhookSubscribedAt:string|null; webhookSubscribeError:string|null;
+  webhookLastReceivedAt:string|null; webhookLastError:string|null; webhookLastErrorAt:string|null;
 };
 type Template = {id:string;name:string;language:string;category:string|null;status:string;body:string|null;bodyParameters:number};
 type TestMessage = {id:string;recipient:string;kind:string;templateName:string|null;status:string;error:string|null;createdAt:string};
@@ -18,6 +19,8 @@ const statusLabels:Record<string,string> = {
   VERIFIED:"Conectado y verificado", INVALID:"Meta rechazó las credenciales",
 };
 
+const stamp = (iso:string)=>new Date(iso).toLocaleString("es-PE",{timeZone:"America/Lima",dateStyle:"short",timeStyle:"short"});
+
 async function problem(res:Response, fallback:string) {
   try { const body = await res.json(); if (body?.message) return body.message as string; } catch {}
   if (res.status===503) return "Falta configurar el cifrado de secretos en el servidor.";
@@ -26,7 +29,7 @@ async function problem(res:Response, fallback:string) {
 }
 
 /** Categoría Cloud API: credenciales de Meta, plantillas de la WABA y entorno de prueba. */
-export default function CloudApiWhatsApp({store,send}:{store:string;send:Send}) {
+export default function CloudApiWhatsApp({store,send,onVerified}:{store:string;send:Send;onVerified?:()=>void}) {
   const base = "stores/"+store+"/whatsapp/cloud";
   const [open,setOpen] = useState(false);
   const [channel,setChannel] = useState<Channel|null>(null);
@@ -71,7 +74,10 @@ export default function CloudApiWhatsApp({store,send}:{store:string;send:Send}) 
       const verified = await send(base+"/verify","{}");
       if (verified.ok) {
         const data:Channel = await verified.json();
-        setNotice(data.status==="VERIFIED" ? "Credenciales verificadas con Meta." : (data.lastError ?? "Meta rechazó las credenciales."));
+        setNotice(data.status!=="VERIFIED" ? (data.lastError ?? "Meta rechazó las credenciales.")
+          : data.webhookSubscribeError ? "Credenciales verificadas, pero no se pudo suscribir la app a tu WABA: "+data.webhookSubscribeError
+          : "Credenciales verificadas con Meta. La app quedó suscrita a tu WABA y las plantillas se sincronizaron.");
+        onVerified?.();
       }
     });
   }
@@ -121,7 +127,7 @@ export default function CloudApiWhatsApp({store,send}:{store:string;send:Send}) 
         <div className="flex flex-wrap gap-3 md:col-span-2">
           <button disabled={busy || !channel.encryptionReady} className="rounded-lg bg-primary px-4 py-2 text-white">Guardar y verificar</button>
           {channel.configured && <button type="button" disabled={busy} className="text-primary underline"
-            onClick={()=>void run(()=>send(base+"/verify","{}"),"No se pudo verificar.")}>Volver a verificar</button>}
+            onClick={()=>void run(()=>send(base+"/verify","{}"),"No se pudo verificar.",async()=>{onVerified?.();})}>Volver a verificar</button>}
         </div>
       </form>
 
@@ -130,6 +136,17 @@ export default function CloudApiWhatsApp({store,send}:{store:string;send:Send}) 
         <p>URL de devolución de llamada: <code className="break-all">{channel.webhookUrl ?? "Configura PUBLIC_API_BASE_URL en el servidor"}</code></p>
         <p>Token de verificación: <code className="break-all">{channel.webhookVerifyToken}</code></p>
         <p>Suscribe el campo <code>messages</code>.</p>
+      </div>}
+
+      {channel.configured && <div className="mt-4 rounded border border-border p-3 text-sm" aria-live="polite">
+        <p className="font-medium">Recepción de mensajes</p>
+        {!channel.appSecretConfigured && <p className="text-destructive">Falta la clave secreta de la app. Sin ella se rechazan todos los mensajes que envía Meta.</p>}
+        {channel.webhookSubscribeError ? <p className="text-destructive">No se pudo suscribir la app a tu WABA: {channel.webhookSubscribeError}. Revisa que el token tenga el permiso whatsapp_business_management y vuelve a verificar.</p>
+          : channel.webhookSubscribedAt ? <p>App suscrita a los webhooks de tu WABA ({stamp(channel.webhookSubscribedAt)}).</p>
+          : <p className="text-muted-foreground">La app todavía no está suscrita a tu WABA. Pulsa «Volver a verificar».</p>}
+        {channel.webhookLastReceivedAt ? <p>Último aviso de Meta recibido: {stamp(channel.webhookLastReceivedAt)}.</p>
+          : <p className="text-muted-foreground">Meta aún no ha enviado ningún mensaje a esta tienda. Revisa en tu app de Meta que la URL de arriba esté verificada y el campo messages suscrito, y escribe al número desde otro WhatsApp.</p>}
+        {channel.webhookLastError && channel.webhookLastErrorAt && <p className="text-destructive">Último problema ({stamp(channel.webhookLastErrorAt)}): {channel.webhookLastError}</p>}
       </div>}
 
       {channel.configured && <section className="mt-5">

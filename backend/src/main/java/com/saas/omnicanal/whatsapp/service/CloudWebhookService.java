@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -28,10 +28,12 @@ public class CloudWebhookService {
     private final WhatsAppMessageRepository messages;
     private final ObjectMapper json;
     private final ApplicationEventPublisher events;
+    private final TransactionTemplate transactions;
 
     public CloudWebhookService(CloudApiService cloud, WhatsAppMessageRepository messages, ObjectMapper json,
-                               ApplicationEventPublisher events) {
+                               ApplicationEventPublisher events, TransactionTemplate transactions) {
         this.events = events;
+        this.transactions = transactions;
         this.cloud = cloud;
         this.messages = messages;
         this.json = json;
@@ -50,13 +52,24 @@ public class CloudWebhookService {
         return Hmac.equalsConstantTime(Hmac.sha256Hex(appSecret, rawBody), header.substring(7).toLowerCase(java.util.Locale.ROOT));
     }
 
-    @Transactional
+    /**
+     * Valida y procesa un POST de Meta. Los rechazos y descartes se anotan en la credencial (fuera de la transacción
+     * de guardado) para que el dueño vea en el panel por qué no llegan los mensajes.
+     */
     public Map<String, Integer> receive(UUID store, byte[] rawBody, String signature) {
         CloudApiCredentials creds = cloud.credentials(store)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         // Sin app secret no hay forma de autenticar el origen: rechazamos en lugar de confiar.
-        if (!creds.hasAppSecret()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        if (!validSignature(creds.appSecret(), rawBody, signature)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (!creds.hasAppSecret()) {
+            cloud.webhookRejected(store, "Meta envió un webhook, pero falta la clave secreta de la app; guárdala para recibir mensajes.");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        if (!validSignature(creds.appSecret(), rawBody, signature)) {
+            cloud.webhookRejected(store, signature == null
+                    ? "Llegó un webhook sin firma X-Hub-Signature-256."
+                    : "La firma del webhook no coincide: revisa que la clave secreta sea la de la misma app de Meta donde configuraste el webhook.");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
         JsonNode payload;
         try {
             payload = json.readTree(rawBody);
@@ -64,18 +77,28 @@ public class CloudWebhookService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
         if (!"whatsapp_business_account".equals(payload.path("object").asText(""))) return Map.of("inserted", 0, "updated", 0);
-        int inserted = 0;
-        int updated = 0;
-        for (JsonNode entry : payload.path("entry")) {
-            for (JsonNode change : entry.path("changes")) {
-                JsonNode value = change.path("value");
-                // Enrutamiento estricto: solo procesamos cambios del número de esta tienda.
-                if (!creds.phoneNumberId().equals(value.path("metadata").path("phone_number_id").asText(""))) continue;
-                for (JsonNode message : value.path("messages")) inserted += saveMessage(store, message);
-                for (JsonNode status : value.path("statuses")) updated += saveStatus(store, status);
+        int[] counts = new int[2];
+        java.util.Set<String> foreign = new java.util.TreeSet<>();
+        transactions.executeWithoutResult(tx -> {
+            for (JsonNode entry : payload.path("entry")) {
+                for (JsonNode change : entry.path("changes")) {
+                    JsonNode value = change.path("value");
+                    // Enrutamiento estricto: solo procesamos cambios del número de esta tienda.
+                    String phoneNumberId = value.path("metadata").path("phone_number_id").asText("");
+                    if (!creds.phoneNumberId().equals(phoneNumberId)) {
+                        if (!phoneNumberId.isBlank()) foreign.add(phoneNumberId);
+                        continue;
+                    }
+                    for (JsonNode message : value.path("messages")) counts[0] += saveMessage(store, message);
+                    for (JsonNode status : value.path("statuses")) counts[1] += saveStatus(store, status);
+                }
             }
-        }
-        return Map.of("inserted", inserted, "updated", updated);
+        });
+        cloud.webhookReceived(store);
+        if (!foreign.isEmpty())
+            cloud.webhookRejected(store, "Llegó un webhook del número con id " + String.join(", ", foreign)
+                    + ", pero esta tienda tiene configurado el id " + creds.phoneNumberId() + "; esos mensajes se ignoraron.");
+        return Map.of("inserted", counts[0], "updated", counts[1]);
     }
 
     private int saveMessage(UUID store, JsonNode message) {

@@ -7,5 +7,8 @@ public record CloudApiChannel(boolean configured, String phoneNumberId, String w
                               boolean accessTokenConfigured, boolean appSecretConfigured,
                               String displayPhoneNumber, String verifiedName, String qualityRating,
                               String status, String lastError, OffsetDateTime verifiedAt, long revision,
-                              String webhookUrl, String webhookVerifyToken, boolean encryptionReady) {
+                              String webhookUrl, String webhookVerifyToken, boolean encryptionReady,
+                              OffsetDateTime webhookSubscribedAt, String webhookSubscribeError,
+                              OffsetDateTime webhookLastReceivedAt, String webhookLastError,
+                              OffsetDateTime webhookLastErrorAt) {
 }
