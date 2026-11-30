@@ -1,5 +1,7 @@
 package com.saas.omnicanal.pos.controller;
 
+import com.saas.omnicanal.fiscal.model.FiscalBuyer;
+import com.saas.omnicanal.fiscal.service.FiscalDocumentService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
@@ -17,35 +19,20 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/owner/stores/{store}/pos/sales")
 public class PosCheckoutController {
     private final JdbcTemplate db;
-    PosCheckoutController(JdbcTemplate db) { this.db = db; }
+    private final FiscalDocumentService fiscalDocuments;
+
+    PosCheckoutController(JdbcTemplate db, FiscalDocumentService fiscalDocuments) {
+        this.db = db;
+        this.fiscalDocuments = fiscalDocuments;
+    }
 
     enum Method { CASH, YAPE, PLIN, CARD }
     record Line(@NotNull UUID id, @Min(1) @Max(10000) int quantity,
                 @NotNull @Positive @Digits(integer=8, fraction=2) BigDecimal price) {}
-    enum Kind { BOLETA, FACTURA }
-    enum DocumentType { DNI, RUC, CE, PASSPORT }
-    record Fiscal(@NotNull Kind kind, DocumentType documentType, @Size(max=20) String documentNumber,
-                  @Size(max=200) String customerName) {
-        Fiscal {
-            documentNumber = clean(documentNumber);
-            customerName = clean(customerName);
-        }
-        private static String clean(String value) {
-            return value == null || value.isBlank() ? null : value.strip();
-        }
-        void validateFor(BigDecimal total) {
-            if (kind == Kind.FACTURA && documentType != DocumentType.RUC) throw invalid();
-            if (documentType == null) {
-                if (documentNumber != null || customerName != null || total.compareTo(BigDecimal.valueOf(700)) > 0) throw invalid();
-                return;
-            }
-            if (customerName == null || documentNumber == null) throw invalid();
-            String pattern = switch (documentType) {
-                case DNI -> "[0-9]{8}";
-                case RUC -> "[0-9]{11}";
-                case CE, PASSPORT -> "[a-zA-Z0-9-]{1,20}";
-            };
-            if (!documentNumber.matches(pattern)) throw invalid();
+    record Fiscal(@NotNull FiscalBuyer.Kind kind, FiscalBuyer.DocumentType documentType, @Size(max=20) String documentNumber,
+                  @Size(max=200) String customerName, @Size(max=250) String address) {
+        FiscalBuyer buyer() {
+            return new FiscalBuyer(kind, documentType, documentNumber, customerName, address);
         }
     }
     record Checkout(@NotNull UUID id, @NotNull Method method, @Size(max=100) String reference,
@@ -61,8 +48,8 @@ public class PosCheckoutController {
         if (lines.stream().map(Line::id).distinct().count() != lines.size()) throw invalid();
         BigDecimal total = lines.stream().map(line -> line.price().multiply(BigDecimal.valueOf(line.quantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        Fiscal fiscal = request.fiscal();
-        if (fiscal != null) fiscal.validateFor(total);
+        FiscalBuyer fiscal = request.fiscal() == null ? null : request.fiscal().buyer();
+        if (fiscal != null) fiscal.validateFor(total, false);
         boolean cash = request.method() == Method.CASH;
         String ref = cash || request.reference() == null ? "" : request.reference().strip();
         BigDecimal received = request.cashReceived();
@@ -84,30 +71,14 @@ public class PosCheckoutController {
             String original = db.queryForObject("SELECT request_signature FROM pos_sale WHERE tenant_id=? AND id=?",
                     String.class, store, request.id());
             if (!signature.toString().equals(original)) throw new ResponseStatusException(HttpStatus.CONFLICT);
-            var saved = db.query("""
-                    SELECT kind, document_type, document_number, customer_name, status FROM pos_fiscal_request
-                    WHERE tenant_id=? AND sale_id=?
-                    """, (rs, row) -> {
-                String type = rs.getString("document_type");
-                Fiscal previous = new Fiscal(Kind.valueOf(rs.getString("kind")),
-                        type == null ? null : DocumentType.valueOf(type), rs.getString("document_number"),
-                        rs.getString("customer_name"));
-                if (!previous.equals(fiscal)) throw new ResponseStatusException(HttpStatus.CONFLICT);
-                return rs.getString("status");
-            }, store, request.id());
-            if (saved.isEmpty() && fiscal != null) throw new ResponseStatusException(HttpStatus.CONFLICT);
-            if (!saved.isEmpty()) fiscalStatus = saved.get(0);
+            var saved = fiscalDocuments.forPosSale(store, request.id());
+            if (saved.isPresent() != (fiscal != null) || saved.isPresent() && !saved.get().buyer().equals(fiscal))
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+            if (saved.isPresent()) fiscalStatus = saved.get().status();
         } else {
-            if (fiscal != null) {
-                db.update("""
-                        INSERT INTO pos_fiscal_request(tenant_id,sale_id,kind,document_type,document_number,customer_name)
-                        VALUES (?,?,?,?,?,?)
-                        """, store, request.id(), fiscal.kind().name(),
-                        fiscal.documentType() == null ? null : fiscal.documentType().name(),
-                        fiscal.documentNumber(), fiscal.customerName());
-                fiscalStatus = "PENDING";
-            }
             for (Line line : lines) recordLine(store, request.id(), line);
+            if (fiscal != null)
+                fiscalStatus = fiscalDocuments.requestForPosSale(store, request.id(), fiscal, actor(principal)).status();
         }
         return new Receipt(request.id(), total, cash ? received.subtract(total) : BigDecimal.ZERO, fiscalStatus);
     }
@@ -124,6 +95,11 @@ public class PosCheckoutController {
                 FROM product_variant v JOIN product p ON p.id=v.product_id AND p.tenant_id=v.tenant_id
                 WHERE v.tenant_id=? AND v.id=?
                 """, sale, line.quantity(), store, line.id());
+    }
+
+    private static String actor(Principal principal) {
+        return principal instanceof org.springframework.security.core.Authentication auth
+                && auth.getDetails() instanceof com.saas.omnicanal.team.model.StoreSession s && s.email() != null ? s.email() : "propietario";
     }
 
     private static ResponseStatusException invalid() {

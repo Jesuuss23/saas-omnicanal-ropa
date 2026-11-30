@@ -1,5 +1,6 @@
 package com.saas.omnicanal.payments.service;
 
+import com.saas.omnicanal.fiscal.service.FiscalDocumentService;
 import com.saas.omnicanal.checkout.service.OrderTrackingTokens;
 import com.saas.omnicanal.payments.model.OrderPaymentStatus;
 import com.saas.omnicanal.payments.model.PayableOrder;
@@ -33,11 +34,14 @@ public class CulqiChargeService {
     private final OrderPaymentRepository payments;
     private final CulqiAccountService accounts;
     private final StoreCulqiClient culqi;
+    private final FiscalDocumentService fiscalDocuments;
 
-    public CulqiChargeService(OrderPaymentRepository payments, CulqiAccountService accounts, StoreCulqiClient culqi) {
+    public CulqiChargeService(OrderPaymentRepository payments, CulqiAccountService accounts, StoreCulqiClient culqi,
+                              FiscalDocumentService fiscalDocuments) {
         this.payments = payments;
         this.accounts = accounts;
         this.culqi = culqi;
+        this.fiscalDocuments = fiscalDocuments;
     }
 
     /** Datos de 3‑D Secure que devuelve Culqi3DS en el navegador; se reenvían tal cual a Culqi. */
@@ -118,7 +122,8 @@ public class CulqiChargeService {
         if (!"PEN".equals(currency) || charged.compareTo(o.amount()) != 0) {
             payments.flagReview(store, chargeId, "Monto o moneda del cargo no coincide con el pedido");
         } else {
-            payments.markPaid(store, order, o.reservationId());
+            // Venta concretada en la tienda virtual: su comprobante nace en la misma transacción.
+            if (payments.markPaid(store, order, o.reservationId())) fiscalDocuments.requestForPaidWebOrder(store, order);
         }
         return new PayResult("PAID", chargeId, res.path("outcome").path("user_message").asText("Pago aprobado."), o.amount());
     }

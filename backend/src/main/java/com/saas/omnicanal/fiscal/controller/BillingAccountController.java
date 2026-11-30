@@ -37,6 +37,14 @@ class BillingAccountController {
         return accounts.test(store);
     }
 
+    record AutoEmit(boolean enabled) {}
+
+    @PutMapping("/auto-emit")
+    BillingAccountService.Account autoEmit(@PathVariable UUID store, Principal owner, @RequestBody AutoEmit input) {
+        requireOwner(store, owner);
+        return accounts.setAutoEmit(store, input.enabled());
+    }
+
     @DeleteMapping
     ResponseEntity<Void> disconnect(@PathVariable UUID store, Principal owner) {
         requireOwner(store, owner);

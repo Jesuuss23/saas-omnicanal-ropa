@@ -4,6 +4,7 @@ import com.saas.omnicanal.checkout.service.OrderTrackingTokens;
 
 import com.saas.omnicanal.checkout.repository.WebOrderItemRepository;
 import com.saas.omnicanal.contact.controller.CustomerCookie;
+import com.saas.omnicanal.fiscal.model.FiscalBuyer;
 import com.saas.omnicanal.contact.service.ContactService;
 import com.saas.omnicanal.contact.service.CustomerAccountService;
 import com.saas.omnicanal.marketing.service.MarketingService;
@@ -54,7 +55,13 @@ class GuestCheckoutController {
     record Pickup(String address, String hours, long revision) {}
     record Checkout(String name, String phone, Order order, Pickup pickup, BigDecimal freeDeliveryMinimum, BigDecimal subtotal, boolean distancePricing) {}
     enum Method { PICKUP, DELIVERY }
-    record Choice(Method method, @Size(max=250) String address, Long pickupRevision, BigDecimal freeDeliveryMinimum, @Valid Point point, BigDecimal expectedFee) {}
+    record Choice(Method method, @Size(max=250) String address, Long pickupRevision, BigDecimal freeDeliveryMinimum, @Valid Point point, BigDecimal expectedFee,
+                  @Valid Fiscal fiscal) {}
+    /** Comprobante que pide el comprador. Sin datos: boleta «Cliente varios» (solo hasta S/ 700). */
+    record Fiscal(@NotNull FiscalBuyer.Kind kind, FiscalBuyer.DocumentType documentType, @Size(max=20) String documentNumber,
+                  @Size(max=200) String customerName, @Size(max=250) String address) {
+        FiscalBuyer buyer() { return new FiscalBuyer(kind, documentType, documentNumber, customerName, address); }
+    }
 
     record Point(@NotNull @DecimalMin("-90") @DecimalMax("90") @Digits(integer=3,fraction=6) BigDecimal latitude,
                  @NotNull @DecimalMin("-180") @DecimalMax("180") @Digits(integer=3,fraction=6) BigDecimal longitude) {}
@@ -138,6 +145,14 @@ class GuestCheckoutController {
                 GROUP BY r.tenant_id,r.id,t.free_delivery_minimum RETURNING id,merchandise_total,free_delivery,delivery_fee,delivery_method
                 """,(rs,n)->new Header(rs.getObject(1,UUID.class),rs.getBigDecimal(2),rs.getBoolean(3),rs.getBigDecimal(4),rs.getString(5)),choice.method().name(),address,hours,charge,destination==null?null:destination.latitude(),destination==null?null:destination.longitude(),choice.method().name(),store,key,choice.method().name(),choice.freeDeliveryMinimum())
                 .stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
+        FiscalBuyer buyer=choice.fiscal()==null ? FiscalBuyer.anonymousReceipt() : choice.fiscal().buyer();
+        BigDecimal payable=header.total().add(header.freeDelivery() || header.deliveryFee()==null ? BigDecimal.ZERO : header.deliveryFee());
+        buyer.validateFor(payable,true);
+        if (choice.fiscal()!=null) db.update("""
+                UPDATE web_checkout_order SET fiscal_kind=?,buyer_doc_type=?,buyer_doc_number=?,buyer_name=?,buyer_address=?
+                WHERE tenant_id=? AND id=?
+                """,buyer.kind().name(),buyer.documentType()==null ? null : buyer.documentType().name(),buyer.documentNumber(),
+                buyer.name(),buyer.address(),store,header.id());
         UUID contact=contacts.attachOrder(store,header.id(),customers.contactFor(store,customer).orElse(null));
         marketing.optInFromCheckout(store,header.id(),contact);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(order(store,key,header.id(),header.total(),header.freeDelivery(),header.deliveryFee(),header.method()));

@@ -1,5 +1,6 @@
 package com.saas.omnicanal.checkout.controller;
 
+import com.saas.omnicanal.fiscal.repository.FiscalDocumentRepository;
 import com.saas.omnicanal.checkout.service.OrderTrackingTokens;
 
 import com.saas.omnicanal.checkout.repository.WebOrderItemRepository;
@@ -24,8 +25,11 @@ class OrderTrackingController {
     private final JdbcTemplate db;
     private final WebOrderItemRepository items;
     private final com.saas.omnicanal.tenant.repository.AppearanceRepository appearance;
+    private final FiscalDocumentRepository receipts;
 
-    OrderTrackingController(JdbcTemplate db, WebOrderItemRepository items, com.saas.omnicanal.tenant.repository.AppearanceRepository appearance) {
+    OrderTrackingController(JdbcTemplate db, WebOrderItemRepository items, com.saas.omnicanal.tenant.repository.AppearanceRepository appearance,
+                            FiscalDocumentRepository receipts) {
+        this.receipts = receipts;
         this.db = db;
         this.items = items;
         this.appearance = appearance;
@@ -36,7 +40,7 @@ class OrderTrackingController {
 
     record Pickup(String address, String hours) {}
     record Header(UUID reservation, String status, BigDecimal total, boolean freeDelivery, BigDecimal deliveryFee, Pickup pickup, String method, Instant reservationExpiresAt) {}
-    record Detail(String status, BigDecimal total, List<WebOrderItemRepository.Item> items, boolean freeDelivery, BigDecimal deliveryFee, Pickup pickup, String method, Instant reservationExpiresAt, Store store) {}
+    record Detail(String status, BigDecimal total, List<WebOrderItemRepository.Item> items, boolean freeDelivery, BigDecimal deliveryFee, Pickup pickup, String method, Instant reservationExpiresAt, Store store, FiscalDocumentRepository.Receipt receipt) {}
 
     @GetMapping("/api/public/stores/{store}/orders/{order}")
     ResponseEntity<Detail> read(@PathVariable UUID store, @PathVariable UUID order,
@@ -60,7 +64,8 @@ class OrderTrackingController {
         if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),supplied.getBytes(StandardCharsets.US_ASCII)))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new Detail(header.status(),header.total(),items.list(store,order),header.freeDelivery(),header.deliveryFee(),header.pickup(),header.method(),header.reservationExpiresAt(),storeOf(store)));
+                .body(new Detail(header.status(),header.total(),items.list(store,order),header.freeDelivery(),header.deliveryFee(),header.pickup(),header.method(),header.reservationExpiresAt(),storeOf(store),
+                        receipts.acceptedForWebOrder(store,order).orElse(null)));
     }
 
     private Store storeOf(UUID store) {

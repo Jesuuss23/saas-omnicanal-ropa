@@ -1,6 +1,6 @@
 package com.saas.omnicanal.fiscal.service;
 
-import com.saas.omnicanal.fiscal.repository.FiscalProductionRepository;
+import com.saas.omnicanal.fiscal.repository.FiscalDocumentRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -8,19 +8,19 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Consulta en segundo plano los comprobantes que quedaron "en revisión" (respuesta perdida o SUNAT lenta).
+ * Consulta en segundo plano los comprobantes enviados sin resultado (respuesta perdida o SUNAT lenta), de ambos canales.
  * Espera creciente entre consultas y como máximo 10 intentos; después queda para revisión manual.
  * Nunca reenvía un comprobante: reenviar podría duplicar un documento que SUNAT sí recibió.
  */
 @Component
 public class FiscalReconciler {
     private static final Logger log = LoggerFactory.getLogger(FiscalReconciler.class);
-    private final FiscalProductionRepository repo;
-    private final BetaPosEmission emission;
+    private final FiscalDocumentRepository documents;
+    private final FiscalEmissionService emission;
     private final TransactionTemplate tx;
 
-    FiscalReconciler(FiscalProductionRepository repo, BetaPosEmission emission, TransactionTemplate tx) {
-        this.repo = repo;
+    FiscalReconciler(FiscalDocumentRepository documents, FiscalEmissionService emission, TransactionTemplate tx) {
+        this.documents = documents;
         this.emission = emission;
         this.tx = tx;
     }
@@ -31,13 +31,13 @@ public class FiscalReconciler {
     }
 
     public int runOnce() {
-        var due = tx.execute(s -> repo.claimDue(20));
+        var due = tx.execute(s -> documents.claimReconcileDue(20));
         int resolved = 0;
-        for (var d : due == null ? java.util.List.<FiscalProductionRepository.Due>of() : due) {
+        for (var d : due == null ? java.util.List.<FiscalDocumentRepository.Due>of() : due) {
             try {
-                if (!"BETA_REVIEW".equals(emission.reconcileNow(d.tenant(), d.sale()))) resolved++;
+                if (!"SUBMITTED".equals(emission.reconcile(d.tenant(), d.document()).status())) resolved++;
             } catch (RuntimeException e) {
-                log.info("Conciliación pendiente para {} / {}: {}", d.tenant(), d.sale(), e.getMessage());
+                log.info("Conciliación pendiente para {} / {}: {}", d.tenant(), d.document(), e.getMessage());
             }
         }
         return resolved;
