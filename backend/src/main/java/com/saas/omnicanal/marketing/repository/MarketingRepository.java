@@ -4,6 +4,7 @@ import com.saas.omnicanal.marketing.model.MarketingModels.AbandonedCart;
 import com.saas.omnicanal.marketing.model.MarketingModels.AbandonedSettings;
 import com.saas.omnicanal.marketing.model.MarketingModels.Campaign;
 import com.saas.omnicanal.marketing.model.MarketingModels.Channel;
+import com.saas.omnicanal.marketing.model.MarketingModels.ChatRecipient;
 import com.saas.omnicanal.marketing.model.MarketingModels.Preferences;
 import com.saas.omnicanal.marketing.model.MarketingModels.Recipient;
 import com.saas.omnicanal.marketing.model.MarketingModels.Segment;
@@ -60,6 +61,66 @@ public class MarketingRepository {
         return new Where(sql.toString(), args);
     }
 
+    /** Número del chat: el guardado en la conversación o el del propio chat_id si es "número@s.whatsapp.net". */
+    private static final String CHAT_PHONE = "coalesce(v.phone, CASE WHEN v.chat_id ~ '^[0-9]{5,15}@s[.]whatsapp[.]net$' THEN split_part(v.chat_id, '@', 1) END)";
+
+    /**
+     * Personas que escribieron a la tienda y cumplen los filtros. Con plantilla hace falta el número (Cloud API envía
+     * por número); con texto libre solo entran quienes escribieron en las últimas 24 horas. Nunca entra un número que se
+     * dio de baja de las campañas.
+     */
+    private Where chatWhere(UUID tenant, Segment s, boolean freeText) {
+        var sql = new StringBuilder("""
+                 FROM conversation v
+                WHERE v.tenant_id = ? AND v.last_inbound_at IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM contact k WHERE k.tenant_id = v.tenant_id AND k.unsubscribed_at IS NOT NULL
+                                   AND k.phone = %s)
+                """.formatted(CHAT_PHONE));
+        List<Object> args = new ArrayList<>(List.of(tenant));
+        if (!freeText) sql.append(" AND ").append(CHAT_PHONE).append(" IS NOT NULL");
+        else sql.append(" AND v.last_inbound_at >= now() - interval '24 hours'");
+        String status = s.chatStatus() == null ? "ANY" : s.chatStatus();
+        if ("NOT_CLOSED".equals(status)) sql.append(" AND v.status <> 'CLOSED'");
+        else if (!"ANY".equals(status)) {
+            sql.append(" AND v.status = ?");
+            args.add(status);
+        }
+        if (s.lastMessageAfter() != null) {
+            sql.append(" AND v.last_inbound_at >= ?");
+            args.add(Timestamp.from(s.lastMessageAfter()));
+        }
+        if (s.lastMessageBefore() != null) {
+            sql.append(" AND v.last_inbound_at < ?");
+            args.add(Timestamp.from(s.lastMessageBefore()));
+        }
+        if (s.lastMessageWithinHours() != null) {
+            sql.append(" AND v.last_inbound_at >= now() - make_interval(hours => ?)");
+            args.add(s.lastMessageWithinHours());
+        }
+        if (s.noMessageForDays() != null) {
+            sql.append(" AND v.last_inbound_at < now() - make_interval(days => ?)");
+            args.add(s.noMessageForDays());
+        }
+        return new Where(sql.toString(), args);
+    }
+
+    public long countChats(UUID tenant, Segment segment, boolean freeText) {
+        var w = chatWhere(tenant, segment, freeText);
+        Long n = db.queryForObject("SELECT count(*)" + w.sql(), Long.class, w.args().toArray());
+        return n == null ? 0 : n;
+    }
+
+    /** Llena la cola de una campaña a chats con las conversaciones de este momento (idempotente). */
+    public int enqueueChats(UUID tenant, UUID campaign, Segment segment, boolean freeText, long limit) {
+        var w = chatWhere(tenant, segment, freeText);
+        List<Object> args = new ArrayList<>(List.of(tenant, campaign));
+        args.addAll(w.args());
+        args.add(limit);
+        return db.update("INSERT INTO campaign_chat_recipient(tenant_id, campaign_id, chat_id, phone, name) SELECT ?, ?, v.chat_id, "
+                + CHAT_PHONE + ", (SELECT k.full_name FROM contact k WHERE k.tenant_id = v.tenant_id AND k.merged_into IS NULL AND k.phone = "
+                + CHAT_PHONE + " LIMIT 1)" + w.sql() + " ORDER BY v.last_inbound_at DESC LIMIT ? ON CONFLICT DO NOTHING", args.toArray());
+    }
+
     public long countSegment(UUID tenant, Channel channel, Segment segment) {
         var w = segmentWhere(tenant, channel, segment);
         Long n = db.queryForObject("SELECT count(*)" + w.sql(), Long.class, w.args().toArray());
@@ -80,7 +141,9 @@ public class MarketingRepository {
     /** Destinatarios de este mes por canal (para la cuota del plan). */
     public long sentThisMonth(UUID tenant, Channel channel) {
         Long n = db.queryForObject("""
-                SELECT count(*) FROM campaign_recipient r JOIN campaign c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id
+                SELECT count(*) FROM (SELECT tenant_id, campaign_id, status FROM campaign_recipient
+                                      UNION ALL SELECT tenant_id, campaign_id, status FROM campaign_chat_recipient) r
+                  JOIN campaign c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id
                  WHERE r.tenant_id = ? AND c.channel = ? AND r.status IN ('PENDING', 'SENT')
                    AND c.started_at >= date_trunc('month', now() AT TIME ZONE 'America/Lima') AT TIME ZONE 'America/Lima'
                 """, Long.class, tenant, channel.name());
@@ -104,10 +167,12 @@ public class MarketingRepository {
     }
 
     private static final String CAMPAIGN_SELECT = """
-            SELECT c.*, count(r.contact_id) AS total, count(*) FILTER (WHERE r.status = 'PENDING') AS pending,
+            SELECT c.*, count(r.status) AS total, count(*) FILTER (WHERE r.status = 'PENDING') AS pending,
                    count(*) FILTER (WHERE r.status = 'SENT') AS sent, count(*) FILTER (WHERE r.status = 'FAILED') AS failed,
                    count(*) FILTER (WHERE r.status = 'SKIPPED') AS skipped
-              FROM campaign c LEFT JOIN campaign_recipient r ON r.tenant_id = c.tenant_id AND r.campaign_id = c.id
+              FROM campaign c LEFT JOIN (SELECT tenant_id, campaign_id, status FROM campaign_recipient
+                                         UNION ALL SELECT tenant_id, campaign_id, status FROM campaign_chat_recipient) r
+                ON r.tenant_id = c.tenant_id AND r.campaign_id = c.id
             """;
 
     public List<Campaign> campaigns(UUID tenant) {
@@ -147,6 +212,7 @@ public class MarketingRepository {
         int changed = db.update("UPDATE campaign SET status='CANCELLED', finished_at=now(), revision=revision+1 WHERE tenant_id=? AND id=? AND status IN ('DRAFT','SENDING')",
                 tenant, id);
         db.update("UPDATE campaign_recipient SET status='SKIPPED', error='Campaña cancelada' WHERE tenant_id=? AND campaign_id=? AND status='PENDING'", tenant, id);
+        db.update("UPDATE campaign_chat_recipient SET status='SKIPPED', error='Campaña cancelada' WHERE tenant_id=? AND campaign_id=? AND status='PENDING'", tenant, id);
         return changed == 1;
     }
 
@@ -174,6 +240,42 @@ public class MarketingRepository {
                 """, Boolean.class, channel.name(), r.tenant(), r.contact()));
     }
 
+    /** Lote de destinatarios pendientes de campañas a chats (mismo bloqueo que {@link #claimBatch}). */
+    public List<ChatRecipient> claimChatBatch(int size) {
+        return db.query("""
+                SELECT r.tenant_id, r.campaign_id, r.chat_id, r.phone, r.name
+                  FROM campaign_chat_recipient r
+                  JOIN campaign c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id AND c.status = 'SENDING'
+                 WHERE r.status = 'PENDING'
+                 ORDER BY c.started_at, r.chat_id
+                 LIMIT ? FOR UPDATE OF r SKIP LOCKED
+                """, (rs, n) -> new ChatRecipient(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
+                rs.getString(4), rs.getString(5)), size);
+    }
+
+    /**
+     * Justo antes de enviar: el número no se dio de baja y, con texto libre, la persona sigue dentro de la ventana de
+     * 24 horas desde su último mensaje. Devuelve el motivo para omitirla, o null si se puede enviar.
+     */
+    public String chatSkipReason(ChatRecipient r, boolean freeText) {
+        var rows = db.query("""
+                SELECT EXISTS (SELECT 1 FROM contact k WHERE k.tenant_id = v.tenant_id AND k.unsubscribed_at IS NOT NULL AND k.phone = ?),
+                       coalesce(v.last_inbound_at >= now() - interval '24 hours', false)
+                  FROM conversation v WHERE v.tenant_id = ? AND v.chat_id = ?
+                """, (rs, n) -> new boolean[] {rs.getBoolean(1), rs.getBoolean(2)}, r.phone(), r.tenant(), r.chat());
+        if (rows.isEmpty()) return "La conversación ya no existe";
+        if (rows.get(0)[0]) return "Se dio de baja de las campañas";
+        return freeText && !rows.get(0)[1] ? "Fuera de la ventana de 24 horas de WhatsApp" : null;
+    }
+
+    public void markChat(ChatRecipient r, String status, String error) {
+        db.update("""
+                UPDATE campaign_chat_recipient SET status=?, error=left(?, 300), attempts=attempts+1,
+                       sent_at=CASE WHEN ?='SENT' THEN now() END
+                 WHERE tenant_id=? AND campaign_id=? AND chat_id=?
+                """, status, error, status, r.tenant(), r.campaign(), r.chat());
+    }
+
     public void mark(Recipient r, String status, String error) {
         db.update("""
                 UPDATE campaign_recipient SET status=?, error=left(?, 300), attempts=attempts+1,
@@ -186,6 +288,8 @@ public class MarketingRepository {
         return db.update("""
                 UPDATE campaign c SET status='SENT', finished_at=now(), revision=revision+1
                  WHERE status='SENDING' AND NOT EXISTS (SELECT 1 FROM campaign_recipient r
+                       WHERE r.tenant_id=c.tenant_id AND r.campaign_id=c.id AND r.status='PENDING')
+                   AND NOT EXISTS (SELECT 1 FROM campaign_chat_recipient r
                        WHERE r.tenant_id=c.tenant_id AND r.campaign_id=c.id AND r.status='PENDING')
                 """);
     }

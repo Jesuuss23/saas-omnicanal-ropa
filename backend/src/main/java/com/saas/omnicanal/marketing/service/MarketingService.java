@@ -27,6 +27,9 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class MarketingService {
     private static final Set<String> BUYERS = Set.of("ANY", "BUYERS", "NON_BUYERS");
+    private static final Set<String> AUDIENCES = Set.of("CONTACTS", "CHATS");
+    private static final Set<String> CHAT_STATUSES = Set.of("ANY", "OPEN", "ESCALATED", "CLOSED", "NOT_CLOSED");
+    static final int MAX_TEXT = 4096;
     private final MarketingRepository repo;
     private final EntitlementService entitlements;
     private final CloudApiService cloud;
@@ -62,8 +65,15 @@ public class MarketingService {
 
     public record Preview(long recipients) {}
 
-    public Preview preview(UUID tenant, Channel channel, Segment segment) {
-        return new Preview(repo.countSegment(tenant, channel, clean(segment)));
+    /** {@code freeText}: la campaña de WhatsApp lleva texto libre (solo chats de las últimas 24 horas). */
+    public Preview preview(UUID tenant, Channel channel, Segment segment, boolean freeText) {
+        Segment s = clean(segment);
+        requireAudience(channel, s, freeText);
+        return new Preview(count(tenant, channel, s, freeText));
+    }
+
+    private long count(UUID tenant, Channel channel, Segment s, boolean freeText) {
+        return s.chats() ? repo.countChats(tenant, s, freeText) : repo.countSegment(tenant, channel, s);
     }
 
     public record Draft(String name, Channel channel, Segment segment, String subject, String body,
@@ -93,13 +103,17 @@ public class MarketingService {
         if (!"DRAFT".equals(c.status())) throw new ResponseStatusException(HttpStatus.CONFLICT, "La campaña ya se lanzó");
         String key = entitlementKey(c.channel());
         entitlements.requireEnabled(tenant, key);
-        if (c.channel() == Channel.WHATSAPP) requireTemplate(tenant, c.templateName(), c.templateLang());
-        long recipients = repo.countSegment(tenant, c.channel(), c.segment());
-        if (recipients == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "El segmento no tiene contactos con consentimiento");
+        if (c.channel() == Channel.WHATSAPP && !c.freeText()) requireTemplate(tenant, c.templateName(), c.templateLang());
+        long recipients = count(tenant, c.channel(), c.segment(), c.freeText());
+        if (recipients == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, !c.segment().chats()
+                ? "El segmento no tiene contactos con consentimiento"
+                : c.freeText() ? "Nadie que cumpla los filtros escribió en las últimas 24 horas"
+                : "Ningún chat cumple los filtros");
         entitlements.requireQuota(tenant, key, repo.sentThisMonth(tenant, c.channel()), recipients);
         if (!repo.start(tenant, id, revision))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "La campaña cambió; recarga la página");
-        repo.enqueue(tenant, id, c.channel(), c.segment(), recipients);
+        if (c.segment().chats()) repo.enqueueChats(tenant, id, c.segment(), c.freeText(), recipients);
+        else repo.enqueue(tenant, id, c.channel(), c.segment(), recipients);
         return repo.find(tenant, id).orElseThrow();
     }
 
@@ -169,12 +183,31 @@ public class MarketingService {
             String body = blank(in.body());
             if (subject == null || body == null)
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Escribe el asunto y el mensaje del correo");
-            return new Draft(name, Channel.EMAIL, clean(in.segment()), subject, body, null, null);
+            Segment segment = clean(in.segment());
+            requireAudience(Channel.EMAIL, segment, false);
+            return new Draft(name, Channel.EMAIL, segment, subject, body, null, null);
         }
+        Segment segment = clean(in.segment());
         String template = blank(in.templateName());
         String lang = blank(in.templateLang());
+        String text = blank(in.body());
+        if (template == null && text != null) {
+            requireAudience(Channel.WHATSAPP, segment, true);
+            if (text.length() > MAX_TEXT)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El mensaje admite hasta " + MAX_TEXT + " caracteres");
+            return new Draft(name, Channel.WHATSAPP, segment, null, text, null, null);
+        }
         if (template == null || lang == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige una plantilla aprobada");
-        return new Draft(name, Channel.WHATSAPP, clean(in.segment()), null, null, template, lang);
+        return new Draft(name, Channel.WHATSAPP, segment, null, null, template, lang);
+    }
+
+    /** Los chats solo existen en WhatsApp, y el texto libre solo se permite para chats (ventana de 24 h de WhatsApp). */
+    private static void requireAudience(Channel channel, Segment s, boolean freeText) {
+        if (s.chats() && channel != Channel.WHATSAPP)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Los chats solo se pueden usar en campañas de WhatsApp");
+        if (freeText && (channel != Channel.WHATSAPP || !s.chats()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El texto libre solo se permite para personas que escribieron en las últimas 24 horas; usa una plantilla aprobada");
     }
 
     private void requireTemplate(UUID tenant, String name, String lang) {
@@ -189,10 +222,24 @@ public class MarketingService {
 
     static Segment clean(Segment s) {
         if (s == null) return Segment.all();
+        String audience = s.audience() == null ? "CONTACTS" : s.audience().toUpperCase();
+        if (!AUDIENCES.contains(audience)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Segmento inválido");
+        if ("CHATS".equals(audience)) {
+            String status = s.chatStatus() == null ? "ANY" : s.chatStatus().toUpperCase();
+            if (!CHAT_STATUSES.contains(status)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Estado de chat inválido");
+            if (s.lastMessageAfter() != null && s.lastMessageBefore() != null && !s.lastMessageAfter().isBefore(s.lastMessageBefore()))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La fecha «desde» debe ser anterior a la fecha «hasta»");
+            Integer hours = s.lastMessageWithinHours();
+            if (hours != null && (hours <= 0 || hours > 8760))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Las horas van de 1 a 8760");
+            return new Segment("ANY", null, null, null, "CHATS", status, s.lastMessageAfter(), s.lastMessageBefore(),
+                    hours, days(s.noMessageForDays()));
+        }
         String buyers = s.buyers() == null ? "ANY" : s.buyers().toUpperCase();
         if (!BUYERS.contains(buyers)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Segmento inválido");
         return new Segment(buyers, days(s.lastOrderWithinDays()), days(s.noOrderForDays()),
-                s.minSpent() == null || s.minSpent().signum() <= 0 ? null : s.minSpent().min(new BigDecimal("1000000")));
+                s.minSpent() == null || s.minSpent().signum() <= 0 ? null : s.minSpent().min(new BigDecimal("1000000")),
+                "CONTACTS", null, null, null, null, null);
     }
 
     private static Integer days(Integer d) {

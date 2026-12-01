@@ -20,7 +20,10 @@ import {useApiData} from "@/lib/useApiData";
 import {useStore} from "../_panel/StoreContext";
 
 type Channel = "EMAIL" | "WHATSAPP";
-type Segment = {buyers: "ANY" | "BUYERS" | "NON_BUYERS"; lastOrderWithinDays: number | null; noOrderForDays: number | null; minSpent: number | null};
+type ChatStatus = "ANY" | "OPEN" | "ESCALATED" | "CLOSED" | "NOT_CLOSED";
+type Segment = {buyers: "ANY" | "BUYERS" | "NON_BUYERS"; lastOrderWithinDays: number | null; noOrderForDays: number | null; minSpent: number | null;
+  audience?: "CONTACTS" | "CHATS"; chatStatus?: ChatStatus | null; lastMessageAfter?: string | null; lastMessageBefore?: string | null;
+  lastMessageWithinHours?: number | null; noMessageForDays?: number | null};
 type Stats = {total: number; pending: number; sent: number; failed: number; skipped: number};
 type Campaign = {id: string; name: string; channel: Channel; segment: Segment; subject: string | null; body: string | null;
   templateName: string | null; templateLang: string | null; status: "DRAFT" | "SENDING" | "SENT" | "CANCELLED";
@@ -35,6 +38,13 @@ const statusLabel: Record<Campaign["status"], [string, "neutral" | "warning" | "
   DRAFT: ["Borrador", "neutral"], SENDING: ["Enviando", "warning"], SENT: ["Enviada", "success"], CANCELLED: ["Cancelada", "destructive"],
 };
 
+const chatStatusLabel: Record<ChatStatus, string> = {
+  ANY: "Todos los chats", NOT_CLOSED: "Abiertos o para el equipo", OPEN: "Abiertos", ESCALATED: "Para el equipo", CLOSED: "Cerrados",
+};
+
+/** "2026-11-30T10:00" (hora local del navegador) a ISO, o null si está vacío. */
+const toIso = (local: string) => local ? new Date(local).toISOString() : null;
+
 export default function MarketingPage() {
   const {store} = useStore();
   const [refresh, setRefresh] = useState(0);
@@ -43,7 +53,7 @@ export default function MarketingPage() {
   const data = overview.data;
 
   return <>
-    <PageHeader title="Marketing" description="Campañas por correo y WhatsApp solo a clientes que aceptaron recibir novedades, y recordatorio de carrito abandonado."/>
+    <PageHeader title="Marketing" description="Campañas por correo y WhatsApp a clientes que aceptaron novedades o a quienes te escribieron, y recordatorio de carrito abandonado."/>
     {overview.error && <Alert variant="destructive">{overview.error.message}</Alert>}
     {!data ? <div className="grid gap-4 sm:grid-cols-3">{[0, 1, 2].map(i => <Skeleton key={i} className="h-28"/>)}</div> : <div className="grid gap-6">
       <div className="grid gap-4 sm:grid-cols-3">
@@ -79,17 +89,31 @@ function NewCampaign({store, overview, onCreated}: {store: string; overview: Ove
   const [recent, setRecent] = useState("");
   const [inactive, setInactive] = useState("");
   const [minSpent, setMinSpent] = useState("");
+  const [audience, setAudience] = useState<"CONTACTS" | "CHATS">("CONTACTS");
+  const [content, setContent] = useState<"TEMPLATE" | "TEXT">("TEMPLATE");
+  const [chatStatus, setChatStatus] = useState<ChatStatus>("ANY");
+  const [after, setAfter] = useState("");
+  const [before, setBefore] = useState("");
+  const [withinHours, setWithinHours] = useState("");
+  const [silentDays, setSilentDays] = useState("");
   const [count, setCount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const state = channel === "EMAIL" ? overview.email : overview.whatsapp;
+  const chats = channel === "WHATSAPP" && audience === "CHATS";
+  const freeText = chats && content === "TEXT";
+  const needsCloud = channel === "WHATSAPP" && !freeText;
 
-  const segment = (): Segment => ({buyers, lastOrderWithinDays: recent ? Number(recent) : null,
-    noOrderForDays: inactive ? Number(inactive) : null, minSpent: minSpent ? Number(minSpent) : null});
+  const segment = (): Segment => chats
+    ? {buyers: "ANY", lastOrderWithinDays: null, noOrderForDays: null, minSpent: null, audience: "CHATS", chatStatus,
+      lastMessageAfter: toIso(after), lastMessageBefore: toIso(before),
+      lastMessageWithinHours: withinHours ? Number(withinHours) : null, noMessageForDays: silentDays ? Number(silentDays) : null}
+    : {buyers, lastOrderWithinDays: recent ? Number(recent) : null,
+      noOrderForDays: inactive ? Number(inactive) : null, minSpent: minSpent ? Number(minSpent) : null, audience: "CONTACTS"};
   const changed = <T,>(set: (v: T) => void) => (v: T) => { set(v); setCount(null); };
 
   async function preview() {
     try {
-      const r = await ownerApi.json<{recipients: number}>("stores/" + store + "/marketing/preview", {channel, segment: segment()});
+      const r = await ownerApi.json<{recipients: number}>("stores/" + store + "/marketing/preview", {channel, segment: segment(), freeText});
       setCount(r.recipients);
     } catch (e) { toast.error(e instanceof ApiError ? e.message : "No se pudo calcular."); }
   }
@@ -100,8 +124,8 @@ function NewCampaign({store, overview, onCreated}: {store: string; overview: Ove
     setBusy(true);
     try {
       await ownerApi.json("stores/" + store + "/marketing/campaigns", {name, channel, segment: segment(), revision: 0,
-        subject: channel === "EMAIL" ? subject : null, body: channel === "EMAIL" ? body : null,
-        templateName: channel === "WHATSAPP" ? templateName : null, templateLang: channel === "WHATSAPP" ? templateLang : null});
+        subject: channel === "EMAIL" ? subject : null, body: channel === "EMAIL" || freeText ? body : null,
+        templateName: needsCloud ? templateName : null, templateLang: needsCloud ? templateLang : null});
       toast.success("Borrador guardado. Revísalo y lánzalo desde la lista.");
       setName(""); setSubject(""); setBody(""); setCount(null);
       onCreated();
@@ -125,13 +149,49 @@ function NewCampaign({store, overview, onCreated}: {store: string; overview: Ove
         <Field label="Mensaje" htmlFor="mk-body" hint="Texto simple. Agregamos tu nombre de tienda y el enlace para darse de baja.">
           <textarea id="mk-body" value={body} onChange={e => setBody(e.target.value)} maxLength={5000} rows={6} required
             className="rounded-lg border border-input bg-background px-3 py-2 text-sm"/></Field>
-      </> : !overview.cloudApiReady ? <Alert>Conecta WhatsApp Cloud API en la sección WhatsApp para enviar plantillas aprobadas por Meta.</Alert>
-        : <Field label="Plantilla aprobada" htmlFor="mk-template" hint="Meta exige plantillas para escribir primero. Si tiene {{1}}, lo llenamos con el nombre del cliente.">
-          <select id="mk-template" value={template} onChange={e => setTemplate(e.target.value)} required className="h-9 rounded-lg border border-input bg-background px-3 text-sm">
-            <option value="">Elige una plantilla</option>
-            {overview.templates.map(t => <option key={templateKey(t)} value={templateKey(t)}>{t.name} ({t.language})</option>)}
-          </select></Field>}
-      <fieldset className="grid gap-3 rounded-lg border p-4">
+      </> : <>
+        <Field label="Destinatarios" htmlFor="mk-audience">
+          <select id="mk-audience" value={audience} onChange={e => { changed(setAudience)(e.target.value as "CONTACTS" | "CHATS"); if (e.target.value === "CONTACTS") setContent("TEMPLATE"); }}
+            className="h-9 rounded-lg border border-input bg-background px-3 text-sm">
+            <option value="CONTACTS">Clientes que aceptaron recibir novedades</option>
+            <option value="CHATS">Personas que te escribieron por WhatsApp</option>
+          </select></Field>
+        {chats && <div role="radiogroup" aria-label="Contenido" className="grid gap-2 sm:grid-cols-2">
+          {([["TEMPLATE", "Plantilla aprobada", "Para cualquier fecha."], ["TEXT", "Texto libre", "Solo a quienes escribieron en las últimas 24 horas."]] as const).map(([v, label, hint]) =>
+            <label key={v} className="flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent">
+              <input type="radio" name="content" value={v} checked={content === v} onChange={() => changed(setContent)(v)} className="mt-0.5 accent-[var(--primary)]"/>
+              <span><span className="font-medium">{label}</span><span className="block text-xs text-muted-foreground">{hint}</span></span></label>)}
+        </div>}
+        {freeText ? <>
+          <Alert>WhatsApp solo permite texto libre dentro de las 24 horas desde el último mensaje del cliente. Quien quede fuera de ese plazo al momento del envío se omite.</Alert>
+          <Field label="Mensaje" htmlFor="mk-text" hint="Sale por el canal activo (QR o Cloud API) y queda en la bandeja.">
+            <textarea id="mk-text" value={body} onChange={e => setBody(e.target.value)} maxLength={4096} rows={5} required
+              className="rounded-lg border border-input bg-background px-3 py-2 text-sm"/></Field>
+        </> : !overview.cloudApiReady ? <Alert>Conecta WhatsApp Cloud API en la sección WhatsApp para enviar plantillas aprobadas por Meta.</Alert>
+          : <Field label="Plantilla aprobada" htmlFor="mk-template" hint="Meta exige plantillas para escribir primero. Si tiene {{1}}, lo llenamos con el nombre del cliente.">
+            <select id="mk-template" value={template} onChange={e => setTemplate(e.target.value)} required className="h-9 rounded-lg border border-input bg-background px-3 text-sm">
+              <option value="">Elige una plantilla</option>
+              {overview.templates.map(t => <option key={templateKey(t)} value={templateKey(t)}>{t.name} ({t.language})</option>)}
+            </select></Field>}
+      </>}
+      {chats ? <fieldset className="grid gap-3 rounded-lg border p-4">
+        <legend className="px-1 text-sm font-medium">Filtros de chats</legend>
+        <Field label="Estado del chat" htmlFor="mk-chat-status">
+          <select id="mk-chat-status" value={chatStatus} onChange={e => changed(setChatStatus)(e.target.value as ChatStatus)} className="h-9 rounded-lg border border-input bg-background px-3 text-sm">
+            {(Object.keys(chatStatusLabel) as ChatStatus[]).map(k => <option key={k} value={k}>{chatStatusLabel[k]}</option>)}
+          </select></Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Último mensaje después de" htmlFor="mk-after"><Input id="mk-after" type="datetime-local" value={after} onChange={e => changed(setAfter)(e.target.value)}/></Field>
+          <Field label="Último mensaje antes de" htmlFor="mk-before"><Input id="mk-before" type="datetime-local" value={before} onChange={e => changed(setBefore)(e.target.value)}/></Field>
+          <Field label="Escribió en las últimas (horas)" htmlFor="mk-within"><Input id="mk-within" type="number" min={1} max={8760} value={withinHours} onChange={e => changed(setWithinHours)(e.target.value)}/></Field>
+          <Field label="Sin escribir hace más de (días)" htmlFor="mk-silent"><Input id="mk-silent" type="number" min={1} max={3650} value={silentDays} onChange={e => changed(setSilentDays)(e.target.value)}/></Field>
+        </div>
+        <p className="text-xs text-muted-foreground">Nunca se envía a quien se dio de baja. Con plantilla solo entran chats con número de teléfono.</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="button" variant="outline" onClick={preview}>Calcular destinatarios</Button>
+          {count !== null && <p className="text-sm" aria-live="polite"><strong>{count}</strong> {count === 1 ? "chat recibiría" : "chats recibirían"} esta campaña.</p>}
+        </div>
+      </fieldset> : <fieldset className="grid gap-3 rounded-lg border p-4">
         <legend className="px-1 text-sm font-medium">Segmento</legend>
         <Field label="Clientes" htmlFor="mk-buyers">
           <select id="mk-buyers" value={buyers} onChange={e => changed(setBuyers)(e.target.value as Segment["buyers"])} className="h-9 rounded-lg border border-input bg-background px-3 text-sm">
@@ -146,8 +206,8 @@ function NewCampaign({store, overview, onCreated}: {store: string; overview: Ove
           <Button type="button" variant="outline" onClick={preview}>Calcular destinatarios</Button>
           {count !== null && <p className="text-sm" aria-live="polite"><strong>{count}</strong> {count === 1 ? "contacto recibiría" : "contactos recibirían"} esta campaña.</p>}
         </div>
-      </fieldset>
-      <div><Button type="submit" loading={busy} disabled={channel === "WHATSAPP" && !overview.cloudApiReady}>Guardar borrador</Button></div>
+      </fieldset>}
+      <div><Button type="submit" loading={busy} disabled={needsCloud && !overview.cloudApiReady}>Guardar borrador</Button></div>
     </CardContent>
   </form></Card>;
 }
@@ -197,7 +257,7 @@ function Campaigns({store, campaigns, onChanged}: {store: string; campaigns: Cam
   const [busy, setBusy] = useState<string | null>(null);
 
   async function act(c: Campaign, action: "launch" | "cancel") {
-    if (action === "launch" && !window.confirm("¿Lanzar \"" + c.name + "\"? Se enviará a los contactos del segmento con consentimiento.")) return;
+    if (action === "launch" && !window.confirm("¿Lanzar \"" + c.name + "\"? " + (c.segment.audience === "CHATS" ? "Se enviará a los chats que cumplan los filtros." : "Se enviará a los contactos del segmento con consentimiento."))) return;
     setBusy(c.id);
     try {
       await ownerApi.json("stores/" + store + "/marketing/campaigns/" + c.id + "/" + action, action === "launch" ? {revision: c.revision} : {});
@@ -220,7 +280,8 @@ function Campaigns({store, campaigns, onChanged}: {store: string; campaigns: Cam
             const [label, variant] = statusLabel[c.status];
             return <TableRow key={c.id}>
               <TableCell className="max-w-64"><p className="truncate font-medium">{c.name}</p>
-                <p className="truncate text-xs text-muted-foreground">{c.channel === "EMAIL" ? c.subject : c.templateName}</p></TableCell>
+                <p className="truncate text-xs text-muted-foreground">{c.channel === "EMAIL" ? c.subject : c.templateName ?? c.body}
+                  {c.segment.audience === "CHATS" && " · a chats"}</p></TableCell>
               <TableCell>{c.channel === "EMAIL" ? "Correo" : "WhatsApp"}</TableCell>
               <TableCell><Badge variant={variant}>{label}</Badge></TableCell>
               <TableCell className="text-right tabular-nums">{c.status === "DRAFT" ? "—" : c.stats.sent + " / " + c.stats.total}

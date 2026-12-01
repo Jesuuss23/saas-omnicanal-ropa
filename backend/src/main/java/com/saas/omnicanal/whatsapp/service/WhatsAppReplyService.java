@@ -62,6 +62,15 @@ public class WhatsAppReplyService {
         return send(store, requestId, chat, text, "AI");
     }
 
+    /**
+     * Mensaje de una campaña de texto libre a un chat. Sale por el proveedor activo, queda en el historial de la bandeja
+     * como mensaje del equipo y el request id (derivado de campaña y chat) evita enviarlo dos veces.
+     */
+    public String sendCampaignText(UUID store, UUID campaign, String chat, String text) {
+        UUID requestId = UUID.nameUUIDFromBytes(("campaign/" + store + "/" + campaign + "/" + chat).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return send(store, requestId, chat, text, "HUMAN");
+    }
+
     /** Si el plan de la tienda permite enviar imágenes y videos. */
     public boolean canSendMedia(UUID store) {
         return entitlements.enabled(store, Entitlements.WHATSAPP_MEDIA_SEND);
