@@ -3,6 +3,7 @@ package com.saas.omnicanal.marketing.service;
 import com.saas.omnicanal.marketing.model.MarketingModels.AbandonedCart;
 import com.saas.omnicanal.marketing.model.MarketingModels.Campaign;
 import com.saas.omnicanal.marketing.model.MarketingModels.Channel;
+import com.saas.omnicanal.marketing.model.MarketingModels.ChatRecipient;
 import com.saas.omnicanal.marketing.model.MarketingModels.Recipient;
 import com.saas.omnicanal.marketing.repository.MarketingRepository;
 import com.saas.omnicanal.notifications.service.EmailService;
@@ -13,6 +14,7 @@ import com.saas.omnicanal.whatsapp.model.SendResult;
 import com.saas.omnicanal.whatsapp.model.WhatsAppTemplate;
 import com.saas.omnicanal.whatsapp.service.CloudApiClient;
 import com.saas.omnicanal.whatsapp.service.CloudApiService;
+import com.saas.omnicanal.whatsapp.service.WhatsAppReplyService;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Trabajador de la cola de marketing. Cada pasada toma un lote con FOR UPDATE SKIP LOCKED y marca cada destinatario
@@ -39,9 +42,12 @@ public class CampaignWorker {
     private final CloudApiClient client;
     private final EntitlementService entitlements;
     private final TransactionTemplate tx;
+    private final WhatsAppReplyService replies;
 
     public CampaignWorker(MarketingRepository repo, EmailService email, EmailTemplates templates, CloudApiService cloud,
-                          CloudApiClient client, EntitlementService entitlements, TransactionTemplate tx) {
+                          CloudApiClient client, EntitlementService entitlements, TransactionTemplate tx,
+                          WhatsAppReplyService replies) {
+        this.replies = replies;
         this.repo = repo;
         this.email = email;
         this.templates = templates;
@@ -55,6 +61,7 @@ public class CampaignWorker {
     public void tick() {
         try {
             drainOnce();
+            drainChatsOnce();
             remindAbandoned();
         } catch (RuntimeException e) {
             log.warn("Fallo en la cola de marketing", e);
@@ -86,6 +93,58 @@ public class CampaignWorker {
             return batch.size();
         });
         return done == null ? 0 : done;
+    }
+
+    /** Igual que {@link #drainOnce()}, para campañas a las personas que escribieron por WhatsApp. */
+    public int drainChatsOnce() {
+        Integer done = tx.execute(status -> {
+            var batch = repo.claimChatBatch(BATCH);
+            var campaigns = new HashMap<String, Optional<Campaign>>();
+            var creds = new HashMap<UUID, Optional<CloudApiCredentials>>();
+            for (var r : batch) {
+                var campaign = campaigns.computeIfAbsent(r.tenant() + "/" + r.campaign(), k -> repo.find(r.tenant(), r.campaign())).orElse(null);
+                if (campaign == null) continue;
+                String skip = repo.chatSkipReason(r, campaign.freeText());
+                if (skip == null && !entitlements.enabled(r.tenant(), MarketingService.entitlementKey(Channel.WHATSAPP)))
+                    skip = "El plan ya no incluye este canal";
+                if (skip != null) {
+                    repo.markChat(r, "SKIPPED", skip);
+                    continue;
+                }
+                if (campaign.freeText()) sendChatText(r, campaign);
+                else sendChatTemplate(r, campaign, creds.computeIfAbsent(r.tenant(), cloud::credentials));
+            }
+            repo.finishDrained();
+            return batch.size();
+        });
+        return done == null ? 0 : done;
+    }
+
+    private void sendChatText(ChatRecipient r, Campaign c) {
+        String result;
+        try {
+            result = replies.sendCampaignText(r.tenant(), c.id(), r.chat(), c.body());
+        } catch (ResponseStatusException e) {
+            repo.markChat(r, "FAILED", e.getReason());
+            return;
+        }
+        repo.markChat(r, "ACCEPTED".equals(result) ? "SENT" : "FAILED",
+                "ACCEPTED".equals(result) ? null : "REJECTED".equals(result) ? "WhatsApp rechazó el mensaje" : "Envío sin confirmar");
+    }
+
+    private void sendChatTemplate(ChatRecipient r, Campaign c, Optional<CloudApiCredentials> creds) {
+        if (creds.isEmpty()) {
+            repo.markChat(r, "FAILED", "WhatsApp Cloud API no está conectado");
+            return;
+        }
+        if (r.phone() == null) {
+            repo.markChat(r, "SKIPPED", "El chat no tiene número de teléfono");
+            return;
+        }
+        String components = template(r.tenant(), c.templateName(), c.templateLang());
+        SendResult result = client.sendTemplate(creds.get(), r.phone(), c.templateName(), c.templateLang(),
+                TemplateParams.forName(components, r.name()));
+        repo.markChat(r, "ACCEPTED".equals(result.status()) ? "SENT" : "FAILED", result.error());
     }
 
     private void sendEmail(Recipient r, Campaign c, String store) {

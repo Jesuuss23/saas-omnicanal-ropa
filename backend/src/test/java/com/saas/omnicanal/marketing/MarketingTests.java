@@ -41,8 +41,8 @@ class MarketingTests {
         db.update("UPDATE contact SET unsubscribed_at=now() WHERE tenant_id=? AND id=?", store, dani);
 
         // Solo cuentan quienes aceptaron y no se dieron de baja.
-        assertEquals(3, marketing.preview(store, Channel.EMAIL, Segment.all()).recipients());
-        assertEquals(0, marketing.preview(store, Channel.WHATSAPP, Segment.all()).recipients());
+        assertEquals(3, marketing.preview(store, Channel.EMAIL, Segment.all(), false).recipients());
+        assertEquals(0, marketing.preview(store, Channel.WHATSAPP, Segment.all(), false).recipients());
 
         var draft = marketing.create(store, new Draft("Nueva colección", Channel.EMAIL, null, "Llegó la colección",
                 "Hola, ya tenemos polos nuevos.", null, null), "dueno@test");

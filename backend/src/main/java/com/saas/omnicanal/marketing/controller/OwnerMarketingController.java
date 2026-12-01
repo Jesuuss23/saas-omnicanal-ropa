@@ -30,12 +30,16 @@ class OwnerMarketingController {
         this.marketing = marketing;
     }
 
-    record SegmentIn(@Size(max = 12) String buyers, Integer lastOrderWithinDays, Integer noOrderForDays, java.math.BigDecimal minSpent) {
+    record SegmentIn(@Size(max = 12) String buyers, Integer lastOrderWithinDays, Integer noOrderForDays, java.math.BigDecimal minSpent,
+                     @Size(max = 12) String audience, @Size(max = 12) String chatStatus, java.time.Instant lastMessageAfter,
+                     java.time.Instant lastMessageBefore, Integer lastMessageWithinHours, Integer noMessageForDays) {
         Segment toSegment() {
-            return new Segment(buyers, lastOrderWithinDays, noOrderForDays, minSpent);
+            return new Segment(buyers, lastOrderWithinDays, noOrderForDays, minSpent, audience, chatStatus, lastMessageAfter,
+                    lastMessageBefore, lastMessageWithinHours, noMessageForDays);
         }
     }
-    record PreviewIn(@NotNull Channel channel, @Valid SegmentIn segment) {}
+    /** {@code freeText}: vista previa de una campaña de WhatsApp con texto libre (solo chats de las últimas 24 h). */
+    record PreviewIn(@NotNull Channel channel, @Valid SegmentIn segment, Boolean freeText) {}
     record CampaignIn(@NotNull @Size(max = 120) String name, @NotNull Channel channel, @Valid SegmentIn segment,
                       @Size(max = 150) String subject, @Size(max = 5000) String body,
                       @Size(max = 512) String templateName, @Size(max = 15) String templateLang, @Min(0) long revision) {
@@ -56,7 +60,8 @@ class OwnerMarketingController {
     @PostMapping("/preview")
     Preview preview(@PathVariable UUID store, Authentication auth, @Valid @RequestBody PreviewIn in) {
         requireOwner(store, auth);
-        return marketing.preview(store, in.channel(), in.segment() == null ? null : in.segment().toSegment());
+        return marketing.preview(store, in.channel(), in.segment() == null ? null : in.segment().toSegment(),
+                Boolean.TRUE.equals(in.freeText()));
     }
 
     @PostMapping("/campaigns")
